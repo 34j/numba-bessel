@@ -48,7 +48,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --no-python-downloads
+      - run: uv sync --locked
         shell: bash
       - run: uv run pytest
         shell: bash
