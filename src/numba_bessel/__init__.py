@@ -1,3 +1,5 @@
+from typing import Any
+
 from ._cpu import (
     besseli,
     besseli_all,
@@ -10,7 +12,7 @@ from ._cpu import (
 )
 from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, I, J, K, Y
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = [
     "NUMERICAL_FAILURE",
     "OK",
@@ -30,7 +32,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "bessel_cuda":
         from ._cuda import bessel_cuda
 

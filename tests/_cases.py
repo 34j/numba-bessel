@@ -76,7 +76,7 @@ def fixed_cases():
 
 
 def random_cases(count, seed):
-    rng = random.Random(seed)  # noqa: S311 - reproducible numerical cases
+    rng = random.Random(seed)
     for i in range(count):
         # Sample a square-shell face, including strata close to either boundary
         # or axis. Use separate streams for the bounded suite and holdout sweep.
@@ -87,11 +87,7 @@ def random_cases(count, seed):
             if i % 3 == 1
             else rng.uniform(0.25, 2.5)
         )
-        minor = (
-            rng.uniform(0.0, major)
-            if i % 4 < 2
-            else math.ldexp(major, -rng.randint(1, 160))
-        )
+        minor = rng.uniform(0.0, major) if i % 4 < 2 else math.ldexp(major, -rng.randint(1, 160))
         x, y = (major, minor) if i % 2 == 0 else (minor, major)
         z = complex(rng.choice((-1, 1)) * x, rng.choice((-1, 1)) * y)
         nu = rng.random()
@@ -131,7 +127,7 @@ def rejected_cases():
 def lip_cases(family):
     # At integer order Y/K have a large jump and J/I do not; at half order
     # J/I have a large jump. All selected sign checks are far from zero.
-    nu = 0.5 if family in ("J", "I") else 0.0
+    nu = 0.5 if family in {"J", "I"} else 0.0
     for n in (0, 1):
         for y in (0.0, -0.0, TINY, -TINY):
             yield Case(nu, n, complex(-1.5, y), "distinct lips")

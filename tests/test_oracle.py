@@ -15,7 +15,7 @@ def test_split_order_is_exact():
         assert oracle.exact(alpha).man_exp() == ((8 << 1074) + 1, -1074)
 
 
-@pytest.mark.parametrize("family", ("J", "Y", "I", "K"))
+@pytest.mark.parametrize("family", ["J", "Y", "I", "K"])
 def test_half_order_anchors(family):
     with ctx.workprec(256):
         for x, y, lip in ((1, 1, 0), (-1, 1, 0), (-1, -1, 0), (-1, 0, 1), (-1, 0, -1)):
@@ -58,7 +58,7 @@ def test_root_brackets(family, n, root):
                 assert a * b < 0
 
 
-@pytest.mark.parametrize("family", ("J", "Y", "I", "K"))
+@pytest.mark.parametrize("family", ["J", "Y", "I", "K"])
 def test_oracle_detects_wrong_lip(family):
     for case in lip_cases(family):
         x, y = (oracle.dyadic(c) for c in (case.z.real, case.z.imag))
@@ -68,10 +68,7 @@ def test_oracle_detects_wrong_lip(family):
         assert f.imag * sign > arb(1) / 16
         correct = complex(float(f.real.mid()), float(f.imag.mid()))
         assert oracle.compare(family, case.nu, case.n, case.z, correct)[0] == "pass"
-        assert (
-            oracle.compare(family, case.nu, case.n, case.z, correct.conjugate())[0]
-            == "fail"
-        )
+        assert oracle.compare(family, case.nu, case.n, case.z, correct.conjugate())[0] == "fail"
 
 
 def test_oracle_accuracy_controls():

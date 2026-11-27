@@ -202,9 +202,7 @@ def _build(compile_fn):
         w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
         half = 0.5 * w
         v = half * half
-        log_half = complex(
-            math.log(math.hypot(w.real, w.imag) * 0.5), math.atan2(w.imag, w.real)
-        )
+        log_half = complex(math.log(math.hypot(w.real, w.imag) * 0.5), math.atan2(w.imag, w.real))
         shift = 1 if nu > 0.5 else 0
         mu = nu - shift
         j0 = first + shift
@@ -241,11 +239,7 @@ def _build(compile_fn):
                     value = p * jv if left else jv
                 else:
                     yv = (turn * 1j) * jv - (2.0 / math.pi) * pr.conjugate() * km
-                    value = (
-                        p.conjugate() * yv + complex(0.0, 2 * lip * p.real) * jv
-                        if left
-                        else yv
-                    )
+                    value = p.conjugate() * yv + complex(0.0, 2 * lip * p.real) * jv if left else yv
             elif kind == I:
                 value = p * iv if left else iv
             else:

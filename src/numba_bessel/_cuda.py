@@ -9,7 +9,7 @@ _fill = _build(cuda.jit(device=True, fastmath=False))
 
 
 @cuda.jit(fastmath=False)
-def bessel_cuda(kind, nu, z, out, status):
+def bessel_cuda(kind, nu, z, out, status) -> None:
     """Evaluate one Bessel sequence and status per CUDA batch row."""
     row = cuda.grid(1)
     if row < z.shape[0]:

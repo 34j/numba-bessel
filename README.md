@@ -7,11 +7,11 @@
   <a href="https://numba-bessel.readthedocs.io">
     <img src="https://img.shields.io/readthedocs/numba-bessel.svg?logo=read-the-docs&logoColor=fff&style=flat-square" alt="Documentation Status">
   </a>
+</p>
+<p align="center">
   <a href="https://codecov.io/gh/34j/numba-bessel">
     <img src="https://img.shields.io/codecov/c/github/34j/numba-bessel.svg?logo=codecov&logoColor=fff&style=flat-square" alt="Test coverage percentage">
   </a>
-</p>
-<p align="center">
   <a href="https://github.com/astral-sh/uv">
     <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json" alt="uv">
   </a>
@@ -44,36 +44,17 @@ Bessel functions in numba / numba-cuda-mlir
 
 Install this via pip (or your favourite package manager):
 
-`pip install numba-bessel`
+```shell
+pip install numba-bessel
+```
 
 ## Supported inputs
 
-The first release computes complex `J`, `Y`, `I`, and `K` at orders `ν+n`
-for `0 ≤ ν < 1`, `0 ≤ n ≤ 8`, and `¼ ≤ max(|Re z|, |Im z|) ≤ 2.5`.
-Calls outside that domain report a failure status. Both signed-zero sides of
-the negative-real cut are supported.
+Compute complex `J`, `Y`, `I`, and `K` at orders `ν+n` for `0 ≤ ν < 1`,
+integer `0 ≤ n ≤ 8`, and `¼ ≤ max(|Re z|, |Im z|) ≤ 2.5`. Calls outside
+that domain report a failure status. Both signed-zero sides of the
+negative-real cut are supported.
 
-See the [usage guide](docs/usage.md), [literature findings](docs/findings.md),
-and [mathematical derivation](docs/algorithm.md).
-
-## Contributors ✨
-
-Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/docs/en/emoji-key)):
-
-<!-- prettier-ignore-start -->
-<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
-<!-- markdownlint-disable -->
-<!-- markdownlint-enable -->
-<!-- ALL-CONTRIBUTORS-LIST:END -->
-<!-- prettier-ignore-end -->
-
-This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind welcome!
-
-## Credits
-
-[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
-
-This package was created with
-[Copier](https://copier.readthedocs.io/) and the
-[browniebroke/pypackage-template](https://github.com/browniebroke/pypackage-template)
-project template.
+See the [usage guide](https://github.com/34j/numba-bessel/blob/main/docs/usage.md),
+[literature findings](https://github.com/34j/numba-bessel/blob/main/docs/findings.md),
+and [mathematical derivation](https://github.com/34j/numba-bessel/blob/main/docs/algorithm.md).

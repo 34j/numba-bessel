@@ -22,9 +22,7 @@ def exact(a):
 
 
 def initial_precision(*rationals):
-    return max(
-        MIN_PREC, max(abs(int(a.numerator)).bit_length() for a in rationals) + 16
-    )
+    return max(MIN_PREC, max(abs(int(a.numerator)).bit_length() for a in rationals) + 16)
 
 
 def value(family, order, z, lip=0):
@@ -35,7 +33,7 @@ def value(family, order, z, lip=0):
     r = -z
     base = getattr(r, evaluate)(order)
     phase = acb(lip * order).exp_pi_i()
-    if family in ("J", "I"):
+    if family in {"J", "I"}:
         return phase * base
     si = acb(0, lip)
     if family == "Y":
@@ -63,7 +61,8 @@ def reference(family, alpha, x, y, lip, precision):
 
 def compare(family, nu, n, z, computed):
     """Return pass/fail/undecided and diagnostics, never a midpoint verdict."""
-    assert math.isfinite(computed.real) and math.isfinite(computed.imag)
+    assert math.isfinite(computed.real)
+    assert math.isfinite(computed.imag)
     alpha = n + dyadic(nu)
     x, y = dyadic(z.real), dyadic(z.imag)
     lip = int(math.copysign(1, z.imag)) if z.real < 0 and z.imag == 0 else 0

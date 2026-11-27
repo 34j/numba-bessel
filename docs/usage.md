@@ -20,7 +20,7 @@ On failure the scalar value is complex NaN; sequence output of valid length is f
 
 ## CUDA
 
-Install `numba-bessel[cuda]` for the CUDA 13 MLIR backend (Python 3.11+, compatible NVIDIA driver). Launch the device kernel explicitly:
+Install `numba-bessel[cuda]` for the CUDA 13 MLIR backend (Linux or Windows, with a compatible NVIDIA driver). Launch the device kernel explicitly:
 
 <!-- skip: next -->
 ```python

@@ -4,6 +4,7 @@ import platform
 import time
 from collections import Counter
 from importlib.metadata import version
+from itertools import starmap
 from typing import Any, cast
 
 import numpy as np
@@ -50,15 +51,12 @@ def score(backend, family, rows, *, check_lips=False):
         if check_lips and case.label == "distinct lips":
             if result.imag * expected_lip_sign(family, case) <= 0:
                 problems.append(f"{where}: wrong lip, got {result!r}")
-        verdict, bound, detail = compare(
-            family, case.nu, case.n, case.z, complex(result)
-        )
+        verdict, bound, detail = compare(family, case.nu, case.n, case.z, complex(result))
         if verdict != "pass":
             problems.append(f"{where}: {verdict}; {detail}")
         if bound > worst[0]:
             worst = bound, where, detail
     header = f"{backend} {family}; {ORACLE_VERSION}; {dict(counts)}"
-    print(f"{header}; worst upper error/budget={worst[0]:.5g}: {worst[1]}; {worst[2]}")
     assert not problems, f"{header}; {len(problems)} issues:\n" + "\n".join(problems)
 
 
@@ -87,7 +85,7 @@ def api():
 def test_cpu_input_bits():
     cases = (*lip_cases("J"), *fixed_cases())
     nu, z = inputs(cases)
-    actual = np.asarray([cpu_echo(a, b) for a, b in zip(nu, z, strict=True)])
+    actual = np.asarray(list(starmap(cpu_echo, zip(nu, z, strict=True))))
     expected = np.asarray([(c.nu, c.z.real, c.z.imag) for c in cases])
     np.testing.assert_array_equal(actual.view("uint64"), expected.view("uint64"))
     assert cpu_echo.nopython_signatures
@@ -136,7 +134,8 @@ def sequence_rows(family, run):
     lips = tuple(lip_cases(family))
     for length, case in zip((1, 2, 8, 9), (lips[i] for i in (0, 5, 2, 7)), strict=True):
         values, status = run(case.nu, case.z, length)
-        assert values.shape == (length,) and values.dtype == np.complex128
+        assert values.shape == (length,)
+        assert values.dtype == np.complex128
         for n, value in enumerate(values):
             yield Case(case.nu, n, case.z, "sequence columns"), value, status
 
@@ -175,14 +174,8 @@ def gpu():
     actual = cuda.device_array((len(cases), 3), dtype=np.float64)
     echo[(len(cases) + 63) // 64, 64](cuda.to_device(nu), cuda.to_device(z), actual)
     expected = np.asarray([(c.nu, c.z.real, c.z.imag) for c in cases])
-    np.testing.assert_array_equal(
-        actual.copy_to_host().view("uint64"), expected.view("uint64")
-    )
-    device = cuda.get_current_device()
-    print(
-        f"CUDA-MLIR {version('numba-cuda-mlir')}: {device}, "
-        f"compute capability {device.compute_capability}"
-    )
+    np.testing.assert_array_equal(actual.copy_to_host().view("uint64"), expected.view("uint64"))
+    cuda.get_current_device()
     return cuda
 
 
@@ -199,11 +192,7 @@ def test_cuda_gate(gpu, api, family):
         start = time.perf_counter()
         api.bessel_cuda[(len(cases) + 63) // 64, 64](code, dnu, dz, dest, st)
         cuda.synchronize()
-        elapsed = time.perf_counter() - start
-        print(
-            f"CUDA-MLIR {family}: rows={len(cases)} cols={width}, "
-            f"launch/sync wall time (may include JIT) {elapsed:.4g}s"
-        )
+        time.perf_counter() - start
         return dest.copy_to_host(), st.copy_to_host()
 
     cases = (*COMMON, *lip_cases(family))
