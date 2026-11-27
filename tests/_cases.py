@@ -1,5 +1,6 @@
 import math
 import random
+import sys
 from dataclasses import dataclass
 
 TINY = math.ulp(0.0)
@@ -98,8 +99,92 @@ def random_cases(count, seed):
         yield Case(nu, i % 9, z, "seeded")
 
 
+def full_range_cases(family):
+    yield Case(0.3, 9, 1 + 0.5j, "former shift limit")
+    for x in (-0.0, 0.0):
+        for y in (-0.0, 0.0):
+            for nu, n in ((0.0, 0), (0.0, 9), (TINY, 0), (0.5, 2)):
+                yield Case(nu, n, complex(x, y), "origin")
+    for magnitude in (math.nextafter(0.25, 0.0), math.nextafter(2.5, math.inf)):
+        for sign in (-1, 1):
+            r = sign * magnitude
+            for z in (complex(r, 0), complex(0, r), complex(r, -r)):
+                yield Case(0.5, 8, z, "outside former square shell")
+    for nu, n, z in (
+        (TINY, 0, complex(TINY, -TINY)),
+        (0.5, 0, complex(-TINY, -0.0)),
+        (0.5, 2, complex(TINY, TINY)),
+        (0.0, 1, complex(TINY)),  # J_1 just below, I_1 just above half a subnormal ulp
+        (0.0, 1, complex(2 * TINY)),
+        (0.0, 1, complex(math.nextafter(2**-1021, 0.0))),
+        (0.0, 1, complex(2**-1021)),
+        (0.0, 1, complex(math.nextafter(2**-1021, math.inf))),
+        (0.3, 20, 1e-50 + 2e-51j),
+    ):
+        yield Case(nu, n, z, "tiny argument")
+    # Straddle e^x overflow, actual output overflow, and gradual underflow.
+    for r in (700, 706, 710, 713, 714, 742, 750):
+        yield Case(0.3, 0, complex(r), "real exponential boundary")
+        yield Case(0.5, 0, complex(0.375, -r), "imaginary exponential boundary")
+    for n in (64, 65, 128, 153, 154):
+        yield Case(0.3, n, 1 + 0.5j, "large order / small fixed argument")
+    for n in (32, 128, 512, 1024):
+        for z in (complex(0.875 * n + 0.25, 1), complex(n + 0.25, -3), complex(1.125 * n + 0.25)):
+            yield Case(0.25, n, z, "large order / turning point")
+    for z in (64 - 32j, complex(-128, -0.0), -1e8 + 0.25j):
+        yield Case(0.3, 12, z, "large complex argument")
+    # These huge-input families have finite FLINT enclosures without evaluating
+    # exp(max_float). Include both cut lips for the ordinary Bessel functions.
+    for r in (2.0**53, math.nextafter(2.0**53, math.inf), 2.0**100, sys.float_info.max):
+        if family == "I":
+            yield Case(0.5, 0, complex(0, r), "huge imaginary argument")
+        else:
+            yield Case(0.5, 0, complex(r), "huge real argument")
+        if family in {"J", "Y"}:
+            for y in (0.0, -0.0):
+                yield Case(0.5, 0, complex(-r, y), "huge cut argument")
+    maximum = sys.float_info.max
+    mixed = {
+        "J": complex(maximum, -TINY),
+        "Y": complex(-maximum, -TINY),
+        "I": complex(-TINY, maximum),
+        "K": complex(TINY, maximum),
+    }
+    yield Case(0.5, 0, mixed[family], "huge and subnormal coordinates")
+    yield Case(0.5, 0, 1e100 + 1e100j, "huge complex argument")
+    if family == "I":
+        yield Case(0.3, 0, complex(714.3, math.pi / 4), "finite components above max norm")
+    # Adjacent subnormal arguments on either side of a pole-driven overflow.
+    pole_edges = {"Y": "0x0.28be60db93910p-1022", "K": "0x0.4000000000000p-1022"}
+    if family in pole_edges:
+        r = float.fromhex(pole_edges[family])
+        for x in (r, math.nextafter(r, math.inf)):
+            yield Case(0.0, 1, complex(x), "adjacent pole overflow boundary")
+    # Neighbors independently classified by FLINT as finite and out of range.
+    for f, lower in (("I", "0x1.64fe55165a323p+9"), ("K", "0x1.7306efbfeda1ap+9")):
+        if f == family:
+            r = float.fromhex(lower)
+            for x in (r, math.nextafter(r, math.inf)):
+                yield Case(0.3, 0, complex(x), "adjacent output range boundary")
+    yield Case(0.3, 2**63 - 1, 0j, "origin at largest signed shift")
+    if family in {"J", "I"}:
+        yield Case(0.3, 2**63 - 1, 1 + 0.5j, "largest signed shift")
+
+
+def full_range_sequences():
+    for nu, z, length in (
+        (0.3, 1 + 0.5j, 10),
+        (0.25, 32 + 0.25j, 33),
+        (0.5, 1e-80 + 0j, 3),
+        (0.5, 1e-80 + 0j, 6),  # a nonrepresentable tail follows the same regular columns
+        (0.0, 0j, 257),
+        (0.3, 0j, 0),
+    ):
+        yield Case(nu, 0, z, "full-range sequence"), length
+
+
 def rejected_cases():
-    for n in (-(2**63), -1, 9, 2**63 - 1):
+    for n in (-(2**63), -1):
         yield Case(0.3, n, 1 + 0.5j, "bad shift")
     for nu in (
         -TINY,
@@ -111,14 +196,6 @@ def rejected_cases():
         math.nan,
     ):
         yield Case(nu, 1, 1 + 0.5j, "bad order")
-    for x in (-0.0, 0.0):
-        for y in (-0.0, 0.0):
-            yield Case(0.0, 0, complex(x, y), "origin")
-    for magnitude in (math.nextafter(0.25, 0.0), math.nextafter(2.5, math.inf)):
-        for sign in (-1, 1):
-            r = sign * magnitude
-            for z in (complex(r, 0), complex(0, r), complex(r, -r)):
-                yield Case(0.5, 8, z, "outside square shell")
     for bad in (-math.inf, math.inf, math.nan):
         for z in (complex(bad, 1), complex(1, bad)):
             yield Case(0.5, 8, z, "nonfinite coordinate")

@@ -11,13 +11,15 @@ from ._cpu import (
     bessely,
     bessely_all,
 )
-from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, I, J, K, Y
+from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, RANGE_ERROR, SINGULAR, I, J, K, Y
 
 __version__ = version("numba-bessel")
 __all__ = [
     "NUMERICAL_FAILURE",
     "OK",
     "OUT_OF_DOMAIN",
+    "RANGE_ERROR",
+    "SINGULAR",
     "I",
     "J",
     "K",

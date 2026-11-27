@@ -23,3 +23,16 @@ undecided comparison fails the gate. With `-s` the gate prints the oracle versio
 case counts, worst error/budget bound and component diagnostics, and synchronized
 GPU launch wall times (including JIT on cold launches). Times are diagnostic, not
 performance assertions. This is empirical coverage, not a uniform error proof.
+
+## Opt-in extended full-range qualification gate
+
+```sh
+uv run pytest tests/full_range_gate.py
+```
+
+This file is not collected by the default CI sweep. It tests FLINT-certified
+outputs and contracts across both CPU Numba and CUDA-MLIR for native `int64`
+and `uint64` shifts up to `2^64 - 1`, region seams, turning points, extreme
+range and underflow boundaries, a 6-regime stratified sweep, 5000-column
+sequences, and high-order Wronskians. Use `NUMBA_BESSEL_REQUIRE_GPU=1` with the
+driver libraries available to require a real CUDA device run.

@@ -4,7 +4,7 @@ import pytest
 from flint import acb, arb, ctx
 
 from tests import _flint_oracle as oracle
-from tests._cases import ROOTS, TINY, expected_lip_sign, lip_cases
+from tests._cases import ROOTS, TINY, expected_lip_sign, full_range_cases, lip_cases
 
 
 def test_split_order_is_exact():
@@ -99,3 +99,47 @@ def test_unresolved_is_not_a_pass(monkeypatch):
     monkeypatch.setattr(oracle, "MAX_PREC", oracle.MIN_PREC)
     monkeypatch.setattr(oracle, "reference", lambda *args: (acb(arb(1, 0.5)), acb(0)))
     assert oracle.compare("J", 0.0, 0, 1 + 0j, 1 + 0j)[0] == "undecided"
+
+
+@pytest.mark.parametrize(
+    ("family", "label", "expected"),
+    [
+        ("I", "adjacent output range boundary", ["finite", "overflow"]),
+        ("K", "adjacent output range boundary", ["finite", "underflow"]),
+        ("Y", "adjacent pole overflow boundary", ["overflow", "finite"]),
+        ("K", "adjacent pole overflow boundary", ["overflow", "finite"]),
+    ],
+)
+def test_adjacent_output_range_boundary(family, label, expected):
+    cases = [c for c in full_range_cases(family) if c.label == label]
+    left, right = cases
+    assert math.nextafter(left.z.real, math.inf) == right.z.real
+    assert [oracle.output_kind(family, c.nu, c.n, c.z) for c in cases] == expected
+
+
+def test_output_range_is_componentwise():
+    z = complex(714.3, math.pi / 4)
+    assert oracle.output_kind("I", 0.3, 0, z) == "finite"
+    alpha, x, y, lip = oracle.split_inputs(0.3, 0, z)
+    with ctx.workprec(256):
+        f, _ = oracle.reference("I", alpha, x, y, lip, 256)
+        assert abs(f) > arb(2) ** 1024
+
+
+def test_gradual_underflow_straddles_half_ulp():
+    z = complex(TINY)
+    # The first series term is exactly half a binary64 subnormal ulp.
+    # The next term has opposite signs for the two families.
+    assert oracle.output_kind("J", 0.0, 1, z) == "underflow"
+    assert oracle.output_kind("I", 0.0, 1, z) == "finite"
+    assert oracle.compare("I", 0.0, 1, z, z, full_range=True)[0] == "pass"
+
+
+def test_large_argument_budget_does_not_hide_phase_error():
+    z = complex(2.0**100)
+    with ctx.workprec(256):
+        exact_z = oracle.exact(oracle.dyadic(z.real))
+        f = (2 / (arb.pi() * exact_z)).sqrt() * exact_z.sin()
+        correct = complex(float(f.mid()))
+    assert oracle.compare("J", 0.5, 0, z, correct, full_range=True)[0] == "pass"
+    assert oracle.compare("J", 0.5, 0, z, -correct, full_range=True)[0] == "fail"

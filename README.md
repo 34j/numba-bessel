@@ -50,11 +50,20 @@ pip install numba-bessel
 
 ## Supported inputs
 
-Compute complex `J`, `Y`, `I`, and `K` at orders `ν+n` for `0 ≤ ν < 1`,
-integer `0 ≤ n ≤ 8`, and `¼ ≤ max(|Re z|, |Im z|) ≤ 2.5`. Calls outside
-that domain report a failure status. Both signed-zero sides of the
-negative-real cut are supported.
+Compute principal-sheet complex `J`, `Y`, `I`, and `K` across all finite
+binary64 `z`, exact split orders `ν + n` (`0 ≤ ν < 1`, nonnegative native
+integer shift `n` up to `uint64` max), and arbitrary allocatable nonnegative
+sequence lengths `n_end`. Both single-value `(nu, z, n=0)` and sequence
+`*_all(nu, z, n_end)` CPU `numba.njit` functions are provided alongside the
+CUDA-MLIR batch kernel `bessel_cuda(..., first=0)`.
+
+Both signed-zero sides of the negative-real cut (`complex(x, ±0.0)`) are
+supported. Invalid inputs report `OUT_OF_DOMAIN`; origin singularities report
+`SINGULAR`; representable-range exits report `RANGE_ERROR` (overflow) or
+`NUMERICAL_FAILURE` (underflow / unresolved evaluation), filling failed rows
+with complex NaNs (`nan+nanj`).
 
 See the [usage guide](https://github.com/34j/numba-bessel/blob/main/docs/usage.md),
+[full-range architecture and qualification](https://github.com/34j/numba-bessel/blob/main/docs/full-range.md),
 [literature findings](https://github.com/34j/numba-bessel/blob/main/docs/findings.md),
 and [mathematical derivation](https://github.com/34j/numba-bessel/blob/main/docs/algorithm.md).

@@ -59,13 +59,56 @@ def reference(family, alpha, x, y, lip, precision):
         return f, z * derivative
 
 
-def compare(family, nu, n, z, computed):
-    """Return pass/fail/undecided and diagnostics, never a midpoint verdict."""
-    assert math.isfinite(computed.real)
-    assert math.isfinite(computed.imag)
+def split_inputs(nu, n, z):
     alpha = n + dyadic(nu)
     x, y = dyadic(z.real), dyadic(z.imag)
     lip = int(math.copysign(1, z.imag)) if z.real < 0 and z.imag == 0 else 0
+    return alpha, x, y, lip
+
+
+@lru_cache(maxsize=4096)
+def output_kind(family, nu, n, z):
+    """Certify overflow, nonzero output or rounding to zero componentwise.
+
+    For an exact negative-axis input this classification is lip-independent
+    (the two values are conjugates), including under the complex cache key.
+    """
+    if z == 0:
+        if family in {"Y", "K"}:
+            return "pole"
+        return "zero" if n or nu else "finite"
+    alpha, x, y, lip = split_inputs(nu, n, z)
+    precision = initial_precision(alpha - 1, alpha, alpha + 1, x, y)
+    while True:
+        f, _ = reference(family, alpha, x, y, lip, precision)
+        with ctx.workprec(precision):
+            # Midpoint between max_float and the hypothetical next value 2**1024.
+            overflow = (arb(2) ** 54 - 1) * arb(2) ** 970
+            half_ulp = arb(2) ** -1075
+            if f.is_zero():
+                return "zero"
+            components = (abs(f.real), abs(f.imag))
+            if any(c >= overflow for c in components):
+                return "overflow"
+            if all(c < overflow for c in components):
+                if all(c <= half_ulp for c in components):
+                    return "underflow"
+                if any(c > half_ulp for c in components):
+                    return "finite"
+        if precision == MAX_PREC:
+            return "undecided"
+        precision = min(2 * precision, MAX_PREC)
+
+
+def compare(family, nu, n, z, computed, *, full_range=False):
+    """Return pass/fail/undecided and diagnostics, never a midpoint verdict."""
+    assert math.isfinite(computed.real)
+    assert math.isfinite(computed.imag)
+    if z == 0:
+        assert family in {"J", "I"}
+        expected = 0j if nu or n else 1 + 0j
+        return ("pass" if computed == expected else "fail"), 0.0, f"expected {expected!r}"
+    alpha, x, y, lip = split_inputs(nu, n, z)
     re, im = dyadic(computed.real), dyadic(computed.imag)
     start = initial_precision(alpha - 1, alpha, alpha + 1, x, y, re, im)
     precision = start
@@ -82,8 +125,19 @@ def compare(family, nu, n, z, computed):
                 old = f, zdf
                 error = acb(exact(re), exact(im)) - f
                 f_mag, df_mag = abs(f), abs(zdf) / 16
+                if full_range:
+                    # Do not let a relative argument perturbation at huge |z|
+                    # certify an arbitrary phase, or even a spurious zero.
+                    scale = abs(acb(exact(x), exact(y)))
+                    df_mag /= arb(1).max(scale)
                 lo = max(f_mag.lower(), df_mag.lower()) / 2**40
                 hi = max(f_mag.upper(), df_mag.upper()) / 2**40
+                if full_range:
+                    # At the bottom of the subnormal range the quantization
+                    # error may dominate the analytical error budget.
+                    floor = arb(2) ** -1074
+                    lo += floor
+                    hi += floor
                 # Only score once the reference radii are small vs the budget.
                 if lo > 0 and (f.real.rad() + f.imag.rad()) <= lo / 32:
                     err = abs(error)
