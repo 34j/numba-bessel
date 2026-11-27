@@ -15,7 +15,7 @@ from sphinx.ext import apidoc
 project = "numba-bessel"
 copyright = "2026, 34j"
 author = "34j"
-release = "0.0.0"
+release = "0.1.0"
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration

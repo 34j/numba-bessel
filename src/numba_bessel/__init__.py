@@ -10,7 +10,7 @@ from ._cpu import (
 )
 from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, I, J, K, Y
 
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 __all__ = [
     "NUMERICAL_FAILURE",
     "OK",
