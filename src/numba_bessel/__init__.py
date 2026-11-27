@@ -1,3 +1,4 @@
+from importlib.metadata import version
 from typing import Any
 
 from ._cpu import (
@@ -12,7 +13,7 @@ from ._cpu import (
 )
 from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, I, J, K, Y
 
-__version__ = "0.1.1"
+__version__ = version("numba-bessel")
 __all__ = [
     "NUMERICAL_FAILURE",
     "OK",
