@@ -1,0 +1,38 @@
+from ._cpu import (
+    besseli,
+    besseli_all,
+    besselj,
+    besselj_all,
+    besselk,
+    besselk_all,
+    bessely,
+    bessely_all,
+)
+from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, I, J, K, Y
+
+__version__ = "0.0.0"
+__all__ = [
+    "NUMERICAL_FAILURE",
+    "OK",
+    "OUT_OF_DOMAIN",
+    "I",
+    "J",
+    "K",
+    "Y",
+    "besseli",
+    "besseli_all",
+    "besselj",
+    "besselj_all",
+    "besselk",
+    "besselk_all",
+    "bessely",
+    "bessely_all",
+]
+
+
+def __getattr__(name: str):
+    if name == "bessel_cuda":
+        from ._cuda import bessel_cuda
+
+        return bessel_cuda
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

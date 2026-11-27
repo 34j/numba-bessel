@@ -1,0 +1,25 @@
+# Independent Bessel release gate
+
+From the project root:
+
+```sh
+uv run pytest -s tests
+NUMBA_BESSEL_REQUIRE_GPU=1 NUMBA_BESSEL_SWEEP=1 \
+  uv run --extra cuda pytest -s tests
+```
+
+The FLINT dependency is test-only and required even on CPU-only CI. Use a supported
+CUDA 13 driver/toolchain and a real device for qualification; a skipped GPU suite
+is not evidence of GPU accuracy. `NUMBA_BESSEL_REQUIRE_GPU=1` makes an unavailable
+GPU lane fail. On NixOS the NVIDIA driver and CUDA runtime library directories
+may need to be on `LD_LIBRARY_PATH`. Once CUDA reports a usable device,
+compilation, transfer, and launch errors fail the run.
+`NUMBA_BESSEL_SWEEP=1` adds 2048 deterministic stratified rows
+from a separate seed per family on both backends.
+
+The tests use the exact dyadic split order and argument and outward FLINT bounds
+for the error and the derivative-aware budget in `docs/algorithm.md` §9. An
+undecided comparison fails the gate. With `-s` the gate prints the oracle versions,
+case counts, worst error/budget bound and component diagnostics, and synchronized
+GPU launch wall times (including JIT on cold launches). Times are diagnostic, not
+performance assertions. This is empirical coverage, not a uniform error proof.

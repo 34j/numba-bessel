@@ -1,0 +1,19 @@
+# Changes here will be overwritten by Copier
+_commit: 4bfa269
+_src_path: gh:34j/pypackage-template
+copyright_year: '2026'
+documentation: true
+email: 34j.github@proton.me
+full_name: 34j
+github_username: 34j
+has_cli: false
+initial_commit: false
+is_django_package: false
+open_source_license: MIT
+open_with_editor: false
+package_name: numba_bessel
+project_name: numba-bessel
+project_short_description: Bessel functions in numba / numba-cuda-mlir
+project_slug: numba-bessel
+run_uv_sync: false
+setup_pre_commit: false
