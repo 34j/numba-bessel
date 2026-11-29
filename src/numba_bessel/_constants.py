@@ -6,6 +6,9 @@ J, Y, I, K = 0, 1, 2, 3  # noqa: E741 (Bessel family I)
 OK, OUT_OF_DOMAIN, NUMERICAL_FAILURE, RANGE_ERROR, SINGULAR = range(5)
 _MAX_LENGTH = np.iinfo(np.intp).max // np.dtype(np.complex128).itemsize
 _CUDA_THREADS = 64
+_TILE = 64
+_REANCHOR = 256
+_ORDER_LIMIT = 2.0**53
 
 _MIN_SUBNORMAL = 2.0**-1074
 _MAX_FLOAT = 1.7976931348623157e308

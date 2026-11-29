@@ -74,9 +74,12 @@ def output_kind(family, nu, n, z):
     (the two values are conjugates), including under the complex cache key.
     """
     if z == 0:
+        alpha = n + dyadic(nu)
         if family in {"Y", "K"}:
             return "pole"
-        return "zero" if n or nu else "finite"
+        if alpha < 0:
+            return "zero" if alpha.q == 1 else "pole"
+        return "zero" if alpha != 0 else "finite"
     alpha, x, y, lip = split_inputs(nu, n, z)
     precision = initial_precision(alpha - 1, alpha, alpha + 1, x, y)
     while True:
@@ -106,7 +109,7 @@ def compare(family, nu, n, z, computed, *, full_range=False):
     assert math.isfinite(computed.imag)
     if z == 0:
         assert family in {"J", "I"}
-        expected = 0j if nu or n else 1 + 0j
+        expected = 1 + 0j if n + dyadic(nu) == 0 else 0j
         return ("pass" if computed == expected else "fail"), 0.0, f"expected {expected!r}"
     alpha, x, y, lip = split_inputs(nu, n, z)
     re, im = dyadic(computed.real), dyadic(computed.imag)

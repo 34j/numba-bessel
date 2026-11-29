@@ -19,15 +19,18 @@ from ._constants import (
     _LN2_LO,
     _MIN_SUBNORMAL,
     _NAN,
+    _ORDER_LIMIT,
     _PI2_HI,
     _PI2_LO,
     _PI_HI,
     _PI_LO,
+    _REANCHOR,
     _SQRT2_2_HI,
     _SQRT2_2_LO,
     _SQRT3_2_HI,
     _SQRT3_2_LO,
     _TERMS,
+    _TILE,
     _TWOPI_0,
     _TWOPI_1,
     _TWOPI_2,
@@ -52,40 +55,12 @@ def _native_offset(first):
     return first
 
 
-def _split_offset(first):
-    if isinstance(first, (int, np.integer)) and not isinstance(first, bool):
-        val = int(first)
-        if 0 <= val < (1 << 64):
-            return np.int64(val >> 32), np.int64(val & 0xFFFFFFFF)
-    return np.int64(-1), np.int64(0)
-
-
 def _register_offset(overload, types):
     @overload(_native_offset)
     def type_offset(first):
         if isinstance(first, (types.Integer, types.Omitted)):
             return lambda first: first
         return lambda first: -1  # noqa: ARG005 (overload signature must match)
-
-    @overload(_split_offset)
-    def type_split_offset(first):
-        if isinstance(first, types.Omitted):
-            return lambda first: (np.int64(0), np.int64(0))  # noqa: ARG005
-        if isinstance(first, types.Integer):
-            if first.signed:
-                return lambda first: (
-                    (np.int64(-1), np.int64(0))
-                    if first < 0
-                    else (
-                        np.int64(np.int64(first) >> 32),
-                        np.int64(np.int64(first) & 0xFFFFFFFF),
-                    )
-                )
-            return lambda first: (
-                np.int64(np.uint64(first) >> np.uint64(32)),
-                np.int64(np.uint64(first) & np.uint64(0xFFFFFFFF)),
-            )
-        return lambda first: (np.int64(-1), np.int64(0))  # noqa: ARG005
 
 
 def _build(compile_fn):
@@ -139,6 +114,8 @@ def _build(compile_fn):
     def full_phase(mu, j, s):
         if mu == 0.5:
             c, d = 0.0, float(s)
+        elif mu == -0.5:
+            c, d = 0.0, -float(s)
         else:
             angle = s * math.pi * mu
             c, d = math.cos(angle), math.sin(angle)
@@ -469,18 +446,32 @@ def _build(compile_fn):
         return (0.125 * g * pref) * complex(math.cos(phi), -math.sin(phi)) * total
 
     @compile_fn
-    def continue_value(kind, iv, kv, mu, j, left, lip, turn):
+    def continue_value(kind, iv, kv, mu, j, left, lip, turn, neg):
         p = full_phase(mu, j, lip) if left else 1.0 + 0.0j
-        if kind == J or kind == Y:
-            pr = phase(mu, j, turn)
-            jv = pr * iv
-            if kind == J:
-                return p * jv if left else jv
-            yv = (turn * 1j) * jv - (2.0 / math.pi) * pr.conjugate() * kv
-            return p.conjugate() * yv + complex(0.0, 2 * lip * p.real) * jv if left else yv
+        if not neg:
+            if kind == J or kind == Y:
+                pr = phase(mu, j, turn)
+                jv = pr * iv
+                if kind == J:
+                    return p * jv if left else jv
+                yv = (turn * 1j) * jv - (2.0 / math.pi) * pr.conjugate() * kv
+                return p.conjugate() * yv + complex(0.0, 2 * lip * p.real) * jv if left else yv
+            if kind == I:
+                return p * iv if left else iv
+            return p.conjugate() * kv - (math.pi * lip * 1j) * iv if left else kv
+        if kind == K:
+            return p.conjugate() * kv - (math.pi * lip * 1j) * iv if left else kv
+        fp1 = full_phase(mu, j, 1)
         if kind == I:
-            return p * iv if left else iv
-        return p.conjugate() * kv - (math.pi * lip * 1j) * iv if left else kv
+            ci = p.conjugate() if left else 1.0 + 0.0j
+            return ci * (iv + ((2.0 / math.pi) * fp1.imag) * kv)
+        pr = phase(mu, j, turn)
+        if kind == J:
+            bp = pr.conjugate() * (p.conjugate() if left else 1.0 + 0.0j)
+            return bp * (iv + ((2.0 / math.pi) * fp1.imag) * kv)
+        base = (lip * 1j) * iv if left else (turn * 1j) * iv
+        y_comb = base - ((2.0 / math.pi) * fp1.real) * kv
+        return pr.conjugate() * (p.conjugate() * y_comb if left else y_comb)
 
     @compile_fn
     def norm_scale(val, sh, sl):
@@ -494,9 +485,9 @@ def _build(compile_fn):
         return vn, sh2, sl2
 
     @compile_fn
-    def continue_value_scaled(kind, iv, sih, sil, kv, skh, skl, mu, parity, left, lip, turn):
-        ci = continue_value(kind, 1.0 + 0.0j, 0.0j, mu, parity, left, lip, turn)
-        ck = continue_value(kind, 0.0j, 1.0 + 0.0j, mu, parity, left, lip, turn)
+    def continue_value_scaled(kind, iv, sih, sil, kv, skh, skl, mu, parity, left, lip, turn, neg):
+        ci = continue_value(kind, 1.0 + 0.0j, 0.0j, mu, parity, left, lip, turn, neg)
+        ck = continue_value(kind, 0.0j, 1.0 + 0.0j, mu, parity, left, lip, turn, neg)
         ti = ci * iv
         tk = ck * kv
         has_i = (ti.real != 0.0 or ti.imag != 0.0) and (
@@ -506,23 +497,31 @@ def _build(compile_fn):
             math.isfinite(tk.real) and math.isfinite(tk.imag)
         )
         if not has_i and not has_k:
-            return _ZERO, 0.0, 0.0
+            return _ZERO, 0.0, 0.0, False
         if not has_k:
-            return norm_scale(ti, sih, sil)
+            vn, sh, sl = norm_scale(ti, sih, sil)
+            return vn, sh, sl, False
         if not has_i:
-            return norm_scale(tk, skh, skl)
+            vn, sh, sl = norm_scale(tk, skh, skl)
+            return vn, sh, sl, False
         ti_n, sih_n, sil_n = norm_scale(ti, sih, sil)
         tk_n, skh_n, skl_n = norm_scale(tk, skh, skl)
         ds_h, ds_l = dd_add(sih_n, sil_n, -skh_n, -skl_n)
         if ds_h > 64.0:
-            return ti_n, sih_n, sil_n
+            return ti_n, sih_n, sil_n, False
         if ds_h < -64.0:
-            return tk_n, skh_n, skl_n
+            return tk_n, skh_n, skl_n, False
         if ds_h >= 0.0:
             fac = math.exp(-(ds_h + ds_l))
-            return ti_n + tk_n * fac, sih_n, sil_n
+            comb = ti_n + tk_n * fac
+            mag = max(abs(comb.real), abs(comb.imag))
+            ref = max(abs(ti_n.real), abs(ti_n.imag), abs(tk_n.real * fac), abs(tk_n.imag * fac))
+            return comb, sih_n, sil_n, mag < 1e-3 * ref
         fac = math.exp(ds_h + ds_l)
-        return tk_n + ti_n * fac, skh_n, skl_n
+        comb = tk_n + ti_n * fac
+        mag = max(abs(comb.real), abs(comb.imag))
+        ref = max(abs(tk_n.real), abs(tk_n.imag), abs(ti_n.real * fac), abs(ti_n.imag * fac))
+        return comb, skh_n, skl_n, mag < 1e-3 * ref
 
     @compile_fn
     def finalize_scaled(val, sh, sl, x_orig, y_orig):
@@ -901,72 +900,40 @@ def _build(compile_fn):
         return i_hat, k_hat
 
     @compile_fn
-    def eval_shift(
-        kind,
-        nu,
-        n_hi,
-        n_lo,
-        w,
-        rw,
-        rho,
-        wq,
-        conj_w,
-        left,
-        lip,
-        turn,
-        shift,
-        mu,
-        want_i,
-        want_k,
-        x,
-        y,
-    ):
-        parity = (int(n_lo % 4) + shift) % 4
-        nh_f = float(n_hi) * 4294967296.0
-        nl_f = float(n_lo)
-        oh, ol = dd_add(nh_f, 0.0, nl_f, 0.0)
-        alpha_hi, alpha_lo = dd_add(oh, ol, nu, 0.0)
+    def eval_ik_scaled(mu, j, w, rw, rho, wq, conj_w, want_i, want_k):
+        parity = int(j % 4)
+        alpha_hi, alpha_lo = two_sum(float(j), mu)
 
         # Fast O(1) huge-argument shortcut when alpha^2 / rw < 2^-45.
         if rw >= 2.0**30 and (alpha_hi / rw) * alpha_hi < 2.0**-45:
             ih, kh = hankel_asymptotic(wq, mu, 0, parity, 0)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            val_s, sh_s, sl_s = continue_value_scaled(
-                kind, ih, wq.real, 0.0, kh, -wq.real, 0.0, mu, parity, left, lip, turn
-            )
-            return finalize_scaled(val_s, sh_s, sl_s, x, y)
+            return ih, wq.real, 0.0, kh, -wq.real, 0.0, OK
 
-        # Region 5: n >= 28 (alpha >= 28), all finite r > 0 and all angles.
-        if n_hi > 0 or n_lo >= 28:
+        # Region 5: j >= 28 (alpha >= 27.5), all finite r > 0 and all angles.
+        if j >= 28:
             ih, sih, sil, kh, skh, skl = olver_ik(wq, alpha_hi, alpha_lo, mu, parity)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            val_s, sh_s, sl_s = continue_value_scaled(
-                kind, ih, sih, sil, kh, skh, skl, mu, parity, left, lip, turn
-            )
-            return finalize_scaled(val_s, sh_s, sl_s, x, y)
+            return ih, sih, sil, kh, skh, skl, OK
 
-        j = int(n_lo) + shift
-        # Region 4: rho > 120, n <= 27
+        # Region 4: rho > 120, j <= 27
         if rho > 120.0:
             ih, kh = hankel_asymptotic(wq, mu, j, parity, 56)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            val_s, sh_s, sl_s = continue_value_scaled(
-                kind, ih, wq.real, 0.0, kh, -wq.real, 0.0, mu, parity, left, lip, turn
-            )
-            return finalize_scaled(val_s, sh_s, sl_s, x, y)
+            return ih, wq.real, 0.0, kh, -wq.real, 0.0, OK
 
-        # Region 3: 2.5 < rho <= 120, n <= 27
+        # Region 3: 2.5 < rho <= 120, j <= 27
         if rw > 2.5 and rho > 2.5:
             inv = 1.0 / w
             if rho <= 35.0:
                 k0 = k_integral_scaled(w, inv, abs(mu) + 0.5)
                 k1 = k_integral_scaled(w, inv, mu + 1.5)
             else:
-                _, k0 = hankel_asymptotic(wq, mu, 0, shift % 4, 56)
-                _, k1 = hankel_asymptotic(wq, mu, 1, (shift + 1) % 4, 56)
+                _, k0 = hankel_asymptotic(wq, mu, 0, 0, 56)
+                _, k1 = hankel_asymptotic(wq, mu, 1, 1, 56)
                 if conj_w:
                     k0, k1 = k0.conjugate(), k1.conjugate()
             skh, skl = -w.real, 0.0
@@ -1002,14 +969,11 @@ def _build(compile_fn):
                         yn = complex(math.ldexp(yn.real, -ye), math.ldexp(yn.imag, -ye))
                 wronsk = w * (yc * kj1 + yn * kj)
                 if wronsk.real == 0.0 and wronsk.imag == 0.0:
-                    return _NAN, NUMERICAL_FAILURE
+                    return _ZERO, 0.0, 0.0, _ZERO, 0.0, 0.0, NUMERICAL_FAILURE
                 ih = yc / wronsk
-            val_s, sh_s, sl_s = continue_value_scaled(
-                kind, ih, sih, sil, kj, skh, skl, mu, parity, left, lip, turn
-            )
-            return finalize_scaled(val_s, sh_s, sl_s, x, y)
+            return ih, sih, sil, kj, skh, skl, OK
 
-        # Region 2: 0 < r <= 2.5, n <= 27 (covers the full small-argument disk uniformly).
+        # Region 2: 0 < r <= 2.5, j <= 27 (covers the full small-argument disk uniformly).
         half = 0.5 * w
         v = half * half
         unit = complex(w.real / rw, w.imag / rw)
@@ -1075,11 +1039,26 @@ def _build(compile_fn):
                             skh, skl = dd_add(skh, skl, eh, el)
                     kh = kb
 
-        # Preserve exact half-ulp axis tie at integer order 1 and subnormal input.
+        return ih, sih, sil, kh, skh, skl, OK
+
+    @compile_fn
+    def need_ik(kind, mu, left, neg):
+        want_i = (kind != K) or left
+        want_k = (
+            (kind == K)
+            or (kind == Y and not (neg and abs(mu) == 0.5))
+            or (neg and (kind == J or kind == I) and mu != 0.0)
+        )
+        return want_i, want_k
+
+    @compile_fn
+    def eval_order(kind, mu, j, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y):
+        want_i, want_k = need_ik(kind, mu, left, neg)
+        # Preserve exact half-ulp axis tie at integer order ±1 and subnormal input.
         if (
             want_i
             and not want_k
-            and nu == 0.0
+            and mu == 0.0
             and j == 1
             and rw < 2.0**-1022
             and (x == 0.0 or y == 0.0)
@@ -1094,48 +1073,54 @@ def _build(compile_fn):
                 if y == 0.0
                 else complex(0.0, math.copysign(sub, y))
             )
+            if neg and kind == J:
+                value = -value
             return value, OK
 
-        val_s, sh_s, sl_s = continue_value_scaled(
-            kind, ih, sih, sil, kh, skh, skl, mu, parity, left, lip, turn
+        ih, sih, sil, kh, skh, skl, st = eval_ik_scaled(
+            mu, j, w, rw, rho, wq, conj_w, want_i, want_k
+        )
+        if st != OK:
+            return _NAN, st
+        val_s, sh_s, sl_s, _ = continue_value_scaled(
+            kind, ih, sih, sil, kh, skh, skl, mu, int(j % 4), left, lip, turn, neg
         )
         return finalize_scaled(val_s, sh_s, sl_s, x, y)
 
     @compile_fn
-    def eval_one(kind, nu, z, n_hi, n_lo):
+    def eval_one(kind, nu, z):
         nu = np.float64(nu)
         x, y = np.float64(z.real), np.float64(z.imag)
         r = max(abs(x), abs(y))
         if (
             (kind != J and kind != Y and kind != I and kind != K)
-            or not (0.0 <= nu < 1.0)
+            or not (abs(nu) < _ORDER_LIMIT)
             or not math.isfinite(x)
             or not math.isfinite(y)
-            or n_hi < 0
-            or n_lo < 0
         ):
             return _NAN, OUT_OF_DOMAIN
+        m = int(round(nu))  # noqa: RUF046 (Numba returns float64)
+        mu = nu - float(m)
+        neg = m < 0 or (m == 0 and mu < 0.0)
         if r == 0.0:
-            if kind == K or kind == Y:
+            if kind == K or kind == Y or (neg and mu != 0.0):
                 return _NAN, SINGULAR
-            return complex(1.0 if nu == 0.0 and n_hi == 0 and n_lo == 0 else 0.0, 0.0), OK
+            return complex(1.0 if m == 0 and mu == 0.0 else 0.0, 0.0), OK
+        j = -m if neg else m
+        mu_eff = -mu if neg else mu
         left = x < 0.0
         lip = -1 if math.copysign(1.0, y) < 0.0 else 1
         qx, qy = (-x, -y) if left else (x, y)
         ordinary = kind == J or kind == Y
         turn = -1 if math.copysign(1.0, qy) < 0.0 else 1
         w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
-        shift = 1 if nu > 0.5 else 0
-        mu = nu - shift
-        want_i = kind != K or left
-        want_k = kind == K or kind == Y
         rw = max(w.real, abs(w.imag))
         rho = math.hypot(w.real, w.imag) if rw < 2.0**500 else rw
-        return eval_shift(
+        return eval_order(
             kind,
-            nu,
-            n_hi,
-            n_lo,
+            mu_eff,
+            j,
+            neg,
             w,
             rw,
             rho,
@@ -1144,10 +1129,6 @@ def _build(compile_fn):
             left,
             lip,
             turn,
-            shift,
-            mu,
-            want_i,
-            want_k,
             x,
             y,
         )
@@ -1159,55 +1140,112 @@ def _build(compile_fn):
         return status
 
     @compile_fn
-    def fill(kind, nu, z, f_hi, f_lo, out, row):
-        nu = np.float64(nu)
-        x, y = np.float64(z.real), np.float64(z.imag)
-        n_out = out.shape[1]
-        r = max(abs(x), abs(y))
-        if (
-            (kind != J and kind != Y and kind != I and kind != K)
-            or not (0.0 <= nu < 1.0)
-            or not math.isfinite(x)
-            or not math.isfinite(y)
-            or f_hi < 0
-            or f_lo < 0
-        ):
-            return fail(out, row, OUT_OF_DOMAIN)
-        if n_out == 0:
-            return OK
-        if r == 0.0:
-            if kind == K or kind == Y:
-                return fail(out, row, SINGULAR)
-            for col in range(n_out):
-                out[row, col] = complex(
-                    1.0 if nu == 0.0 and f_hi == 0 and f_lo == 0 and col == 0 else 0.0, 0.0
-                )
-            return OK
+    def rescale_pair(va, vb, sh, sl):
+        mag = max(abs(va.real), abs(va.imag), abs(vb.real), abs(vb.imag))
+        if mag > 2.0**400 or (0.0 < mag < 2.0**-400):
+            _, ev = math.frexp(mag)
+            va = complex(math.ldexp(va.real, -ev), math.ldexp(va.imag, -ev))
+            vb = complex(math.ldexp(vb.real, -ev), math.ldexp(vb.imag, -ev))
+            eh, el = dd_mul(float(ev), 0.0, _LN2_HI, _LN2_LO)
+            sh, sl = dd_add(sh, sl, eh, el)
+        return va, vb, sh, sl
 
-        left = x < 0.0
-        lip = -1 if math.copysign(1.0, y) < 0.0 else 1
-        qx, qy = (-x, -y) if left else (x, y)
-        ordinary = kind == J or kind == Y
-        turn = -1 if math.copysign(1.0, qy) < 0.0 else 1
-        w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
-        shift = 1 if nu > 0.5 else 0
-        mu = nu - shift
-        want_i = kind != K or left
-        want_k = kind == K or kind == Y
-        rw = max(w.real, abs(w.imag))
-        rho = math.hypot(w.real, w.imag) if rw < 2.0**500 else rw
-        conj_w = w.imag < 0.0
-        wq = complex(w.real, abs(w.imag))
+    @compile_fn
+    def align_pair(va, sha, sla, vb, shb, slb):
+        va_n, sha_n, sla_n = norm_scale(va, sha, sla)
+        vb_n, shb_n, slb_n = norm_scale(vb, shb, slb)
+        ds_h, ds_l = dd_add(sha_n, sla_n, -shb_n, -slb_n)
+        if abs(ds_h) > 650.0:
+            return _ZERO, _ZERO, 0.0, 0.0, False
+        if ds_h >= 0.0:
+            fac = math.exp(-(ds_h + ds_l))
+            return va_n, vb_n * fac, sha_n, sla_n, True
+        fac = math.exp(ds_h + ds_l)
+        return va_n * fac, vb_n, shb_n, slb_n, True
 
-        for col in range(n_out):
-            lo_sum = f_lo + col
-            n_lo = lo_sum % 4294967296
-            n_hi = f_hi + lo_sum // 4294967296
-            value, status = eval_shift(
+    @compile_fn
+    def anchor_pair(mu, j_lo, j_hi, w, rw, rho, wq, conj_w, for_i):
+        ih0, sih0, sil0, kh0, skh0, skl0, st0 = eval_ik_scaled(
+            mu, j_lo, w, rw, rho, wq, conj_w, for_i, not for_i
+        )
+        if st0 != OK:
+            return _ZERO, _ZERO, 0.0, 0.0, st0, False
+        ih1, sih1, sil1, kh1, skh1, skl1, st1 = eval_ik_scaled(
+            mu, j_hi, w, rw, rho, wq, conj_w, for_i, not for_i
+        )
+        if st1 != OK:
+            return _ZERO, _ZERO, 0.0, 0.0, st1, False
+        if for_i:
+            va, vb, sh, sl, ok = align_pair(ih0, sih0, sil0, ih1, sih1, sil1)
+        else:
+            va, vb, sh, sl, ok = align_pair(kh0, skh0, skl0, kh1, skh1, skl1)
+        return va, vb, sh, sl, OK, ok
+
+    @compile_fn
+    def fill_run_direct(
+        kind,
+        mu,
+        j_start,
+        count,
+        col_start,
+        col_step,
+        neg,
+        w,
+        rw,
+        rho,
+        wq,
+        conj_w,
+        left,
+        lip,
+        turn,
+        x,
+        y,
+        out,
+        row,
+    ):
+        for t in range(count):
+            val, st = eval_order(
+                kind, mu, j_start + t, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y
+            )
+            if st != OK:
+                return fail(out, row, st)
+            out[row, col_start + col_step * t] = val
+        return OK
+
+    @compile_fn
+    def fill_run(
+        kind,
+        mu,
+        j_start,
+        count,
+        col_start,
+        col_step,
+        neg,
+        w,
+        rw,
+        rho,
+        wq,
+        conj_w,
+        left,
+        lip,
+        turn,
+        x,
+        y,
+        out,
+        row,
+        buf_i,
+        buf_sh,
+        buf_sl,
+    ):
+        if count <= 3 or rw < 2.0**-400 or rw > 2.0**400:
+            return fill_run_direct(
                 kind,
-                nu,
-                n_hi,
-                n_lo,
+                mu,
+                j_start,
+                count,
+                col_start,
+                col_step,
+                neg,
                 w,
                 rw,
                 rho,
@@ -1216,16 +1254,389 @@ def _build(compile_fn):
                 left,
                 lip,
                 turn,
-                shift,
-                mu,
-                want_i,
-                want_k,
                 x,
                 y,
+                out,
+                row,
             )
-            if status != OK:
-                return fail(out, row, status)
-            out[row, col] = value
+
+        want_i, want_k = need_ik(kind, mu, left, neg)
+        inv = 1.0 / w
+
+        # Path 1: single-component forward K recurrence (0 scratch array).
+        if want_k and not want_i:
+            ka, kb, skh, skl, st, ok = anchor_pair(
+                mu, j_start, j_start + 1, w, rw, rho, wq, conj_w, False
+            )
+            if st != OK:
+                return fail(out, row, st)
+            if not ok:
+                return fill_run_direct(
+                    kind,
+                    mu,
+                    j_start,
+                    count,
+                    col_start,
+                    col_step,
+                    neg,
+                    w,
+                    rw,
+                    rho,
+                    wq,
+                    conj_w,
+                    left,
+                    lip,
+                    turn,
+                    x,
+                    y,
+                    out,
+                    row,
+                )
+            for t in range(count):
+                jt = j_start + t
+                if t > 0 and t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t + 1 < count:
+                    ka, kb, skh, skl, st, ok = anchor_pair(
+                        mu, jt, jt + 1, w, rw, rho, wq, conj_w, False
+                    )
+                    if st != OK:
+                        return fail(out, row, st)
+                    if not ok:
+                        return fill_run_direct(
+                            kind,
+                            mu,
+                            j_start,
+                            count,
+                            col_start,
+                            col_step,
+                            neg,
+                            w,
+                            rw,
+                            rho,
+                            wq,
+                            conj_w,
+                            left,
+                            lip,
+                            turn,
+                            x,
+                            y,
+                            out,
+                            row,
+                        )
+                val_s, sh_s, sl_s, _ = continue_value_scaled(
+                    kind, _ZERO, 0.0, 0.0, ka, skh, skl, mu, int(jt % 4), left, lip, turn, neg
+                )
+                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                if st_f != OK:
+                    return fail(out, row, st_f)
+                out[row, col_start + col_step * t] = val
+                if t + 1 < count:
+                    kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
+                    ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
+            return OK
+
+        # Path 2: single-component top-anchored backward Miller I recurrence (0 scratch array).
+        if want_i and not want_k:
+            j_top = j_start + count - 1
+            ia, ib, sih, sil, st, ok = anchor_pair(
+                mu, j_top - 1, j_top, w, rw, rho, wq, conj_w, True
+            )
+            if st != OK:
+                return fail(out, row, st)
+            if not ok:
+                return fill_run_direct(
+                    kind,
+                    mu,
+                    j_start,
+                    count,
+                    col_start,
+                    col_step,
+                    neg,
+                    w,
+                    rw,
+                    rho,
+                    wq,
+                    conj_w,
+                    left,
+                    lip,
+                    turn,
+                    x,
+                    y,
+                    out,
+                    row,
+                )
+            for step in range(count):
+                t = count - 1 - step
+                jt = j_start + t
+                if step > 0 and step % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t >= 1:
+                    ia, ib, sih, sil, st, ok = anchor_pair(
+                        mu, jt - 1, jt, w, rw, rho, wq, conj_w, True
+                    )
+                    if st != OK:
+                        return fail(out, row, st)
+                    if not ok:
+                        return fill_run_direct(
+                            kind,
+                            mu,
+                            j_start,
+                            count,
+                            col_start,
+                            col_step,
+                            neg,
+                            w,
+                            rw,
+                            rho,
+                            wq,
+                            conj_w,
+                            left,
+                            lip,
+                            turn,
+                            x,
+                            y,
+                            out,
+                            row,
+                        )
+                val_s, sh_s, sl_s, _ = continue_value_scaled(
+                    kind, ib, sih, sil, _ZERO, 0.0, 0.0, mu, int(jt % 4), left, lip, turn, neg
+                )
+                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                if st_f != OK:
+                    return fail(out, row, st_f)
+                out[row, col_start + col_step * t] = val
+                if t > 1:
+                    ic = (2.0 * (float(jt - 1) + mu) * inv) * ia + ib
+                    ia, ib, sih, sil = rescale_pair(ic, ia, sih, sil)
+                elif t == 1:
+                    ib = ia
+            return OK
+
+        # Path 3: fixed-tile 2-component recurrence (I backward per tile, K forward).
+        ka = _ZERO
+        kb = _ZERO
+        skh = skl = 0.0
+        for a in range(0, count, _TILE):
+            b = min(a + _TILE, count)
+            tlen = b - a
+            if tlen == 1:
+                ja = j_start + a
+                ih, sih, sil, _, _, _, st = eval_ik_scaled(
+                    mu, ja, w, rw, rho, wq, conj_w, True, False
+                )
+                if st != OK:
+                    return fail(out, row, st)
+                buf_i[0] = ih
+                buf_sh[0] = sih
+                buf_sl[0] = sil
+            else:
+                j_tile_top = j_start + b - 1
+                ia, ib, sih, sil, st, ok = anchor_pair(
+                    mu, j_tile_top - 1, j_tile_top, w, rw, rho, wq, conj_w, True
+                )
+                if st != OK:
+                    return fail(out, row, st)
+                if not ok:
+                    return fill_run_direct(
+                        kind,
+                        mu,
+                        j_start,
+                        count,
+                        col_start,
+                        col_step,
+                        neg,
+                        w,
+                        rw,
+                        rho,
+                        wq,
+                        conj_w,
+                        left,
+                        lip,
+                        turn,
+                        x,
+                        y,
+                        out,
+                        row,
+                    )
+                buf_i[tlen - 1] = ib
+                buf_sh[tlen - 1] = sih
+                buf_sl[tlen - 1] = sil
+                buf_i[tlen - 2] = ia
+                buf_sh[tlen - 2] = sih
+                buf_sl[tlen - 2] = sil
+                hi = ib
+                cur = ia
+                for k in range(tlen - 3, -1, -1):
+                    j_mid = j_start + a + k + 1
+                    nxt = (2.0 * (float(j_mid) + mu) * inv) * cur + hi
+                    cur, hi, sih, sil = rescale_pair(nxt, cur, sih, sil)
+                    buf_i[k] = cur
+                    buf_sh[k] = sih
+                    buf_sl[k] = sil
+
+            for k in range(tlen):
+                t = a + k
+                jt = j_start + t
+                if t == 0 or (
+                    t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t + 1 < count
+                ):
+                    ka, kb, skh, skl, st, ok = anchor_pair(
+                        mu, jt, jt + 1, w, rw, rho, wq, conj_w, False
+                    )
+                    if st != OK:
+                        return fail(out, row, st)
+                    if not ok:
+                        return fill_run_direct(
+                            kind,
+                            mu,
+                            j_start,
+                            count,
+                            col_start,
+                            col_step,
+                            neg,
+                            w,
+                            rw,
+                            rho,
+                            wq,
+                            conj_w,
+                            left,
+                            lip,
+                            turn,
+                            x,
+                            y,
+                            out,
+                            row,
+                        )
+                elif t + 1 == count and t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho:
+                    _, _, _, ka, skh, skl, st = eval_ik_scaled(
+                        mu, jt, w, rw, rho, wq, conj_w, False, True
+                    )
+                    if st != OK:
+                        return fail(out, row, st)
+
+                val_s, sh_s, sl_s, cancelled = continue_value_scaled(
+                    kind,
+                    buf_i[k],
+                    buf_sh[k],
+                    buf_sl[k],
+                    ka,
+                    skh,
+                    skl,
+                    mu,
+                    int(jt % 4),
+                    left,
+                    lip,
+                    turn,
+                    neg,
+                )
+                if cancelled:
+                    val, st_f = eval_order(
+                        kind, mu, jt, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y
+                    )
+                else:
+                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                if st_f != OK:
+                    return fail(out, row, st_f)
+                out[row, col_start + col_step * t] = val
+                if t + 1 < count:
+                    kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
+                    ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
+        return OK
+
+    @compile_fn
+    def fill(kind, nu, z, out, row, buf_i, buf_sh, buf_sl):
+        nu = np.float64(nu)
+        x, y = np.float64(z.real), np.float64(z.imag)
+        n_out = out.shape[1]
+        r = max(abs(x), abs(y))
+        if (
+            (kind != J and kind != Y and kind != I and kind != K)
+            or not (abs(nu) < _ORDER_LIMIT)
+            or not math.isfinite(x)
+            or not math.isfinite(y)
+        ):
+            return fail(out, row, OUT_OF_DOMAIN)
+        if n_out == 0:
+            return OK
+        m0 = int(round(nu))  # noqa: RUF046 (Numba returns float64)
+        mu0 = nu - float(m0)
+        if n_out - 1 >= 9007199254740992 - m0:
+            return fail(out, row, OUT_OF_DOMAIN)
+        if r == 0.0:
+            neg0 = m0 < 0 or (m0 == 0 and mu0 < 0.0)
+            if kind == K or kind == Y or (neg0 and mu0 != 0.0):
+                return fail(out, row, SINGULAR)
+            for col in range(n_out):
+                out[row, col] = complex(1.0 if mu0 == 0.0 and m0 + col == 0 else 0.0, 0.0)
+            return OK
+
+        left = x < 0.0
+        lip = -1 if math.copysign(1.0, y) < 0.0 else 1
+        qx, qy = (-x, -y) if left else (x, y)
+        ordinary = kind == J or kind == Y
+        turn = -1 if math.copysign(1.0, qy) < 0.0 else 1
+        w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
+        rw = max(w.real, abs(w.imag))
+        rho = math.hypot(w.real, w.imag) if rw < 2.0**500 else rw
+        conj_w = w.imag < 0.0
+        wq = complex(w.real, abs(w.imag))
+
+        if m0 > 0 or (m0 == 0 and mu0 >= 0.0):
+            split = 0
+        else:
+            neg_len = -m0 if mu0 >= 0.0 else 1 - m0
+            split = min(n_out, neg_len)
+
+        if split > 0:
+            st_neg = fill_run(
+                kind,
+                -mu0,
+                -(m0 + split - 1),
+                split,
+                split - 1,
+                -1,
+                True,
+                w,
+                rw,
+                rho,
+                wq,
+                conj_w,
+                left,
+                lip,
+                turn,
+                x,
+                y,
+                out,
+                row,
+                buf_i,
+                buf_sh,
+                buf_sl,
+            )
+            if st_neg != OK:
+                return st_neg
+
+        if split < n_out:
+            return fill_run(
+                kind,
+                mu0,
+                m0 + split,
+                n_out - split,
+                split,
+                1,
+                False,
+                w,
+                rw,
+                rho,
+                wq,
+                conj_w,
+                left,
+                lip,
+                turn,
+                x,
+                y,
+                out,
+                row,
+                buf_i,
+                buf_sh,
+                buf_sl,
+            )
         return OK
 
     return eval_one, fill

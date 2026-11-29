@@ -39,9 +39,9 @@
 ---
 
 Compute principal-sheet complex Bessel functions (`J`, `Y`, `I`, `K`) across all
-finite `binary64` arguments and exact split orders `nu + n` (`0 <= nu < 1`,
-`0 <= n < 2^64`) on CPU (Numba / NumPy / Array API / `@njit`) and CUDA
-(PyTorch / CuPy / `numba-cuda-mlir`) through a single unified API.
+finite `binary64` arguments and real orders `|nu| < 2^53` on CPU (Numba / NumPy /
+Array API / `@njit`) and CUDA (PyTorch / CuPy / `numba-cuda-mlir`) through a
+single unified API with recurrence-accelerated sequences (`*_all`).
 
 ## Installation
 
@@ -64,14 +64,14 @@ import numpy as np
 from numba import njit
 from numba_bessel import OK, besselj, besselj_all, besselk
 
-# Single order nu + n (broadcasts across Array-API arrays)
-nu = np.array([0.3, 0.5])
+# Arbitrary real orders |nu| < 2^53 (positive and negative)
+nu = np.array([2.3, -1.5])
 z = np.array([1.2 + 0.4j, complex(-2.0, -0.0)])  # negative-real cut lips use ±0.0
-vals = besselj(nu, z, n=2)
+vals = besselj(nu, z)
 assert vals.shape == (2,) and np.isfinite(vals).all()
 
-# Sequence of orders nu + first + k for k = 0..n_end - 1
-seq, status = besselj_all(0.3, z, n_end=4, first=1, return_status=True)
+# Recurrence-accelerated sequence nu, nu+1, ..., nu+n_end-1
+seq, status = besselj_all(-1.3, z, n_end=4, return_status=True)
 assert seq.shape == (2, 4) and np.all(status == OK)
 
 # Failed evaluations return nan+nanj and diagnostic status codes
@@ -81,16 +81,15 @@ assert np.isnan(bad_val) and bad_status != OK
 # Direct use inside @njit (scalar inputs and return_status)
 @njit(fastmath=False)
 def eval_inside_njit(nu_s: float, z_s: complex) -> complex:
-    return besselj(nu_s, z_s, 3)
+    return besselj(nu_s, z_s)
 
-assert np.isfinite(eval_inside_njit(0.3, 1.5 + 0.25j))
+assert np.isfinite(eval_inside_njit(3.3, 1.5 + 0.25j))
 ```
 
-### GPU (PyTorch CUDA, CuPy, or `DeviceNDArray`)
+### GPU (PyTorch CUDA, CuPy, or any CUDA Array API)
 
 The same functions dispatch to CUDA automatically when given GPU arrays via
-[`array-api-compat`](https://data-apis.org/array-api-compat/) or
-`numba_cuda_mlir`:
+[`array-api-compat`](https://data-apis.org/array-api-compat/):
 
 <!-- skip: next -->
 
@@ -99,12 +98,12 @@ import torch
 from numba_bessel import besselj, besselj_all
 
 torch.set_default_device("cuda")
-nu = torch.tensor([0.3, 0.5], dtype=torch.float64)
+nu = torch.tensor([2.3, -1.5], dtype=torch.float64)
 z = torch.tensor([1.2 + 0.4j, complex(-2.0, -0.0)], dtype=torch.complex128)
 
-vals = besselj(nu, z, n=2)
-seq = besselj_all(0.3, z, n_end=4)  # shape: (2, 4) on cuda:0
+vals = besselj(nu, z)
+seq = besselj_all(-1.3, z, n_end=4)  # shape: (2, 4) on cuda:0
 ```
 
 See the [algorithm reference](docs/algorithm.md) for the mathematical proofs,
-regional numerical portfolio, literature comparison, and qualification results.
+regional numerical portfolio, recurrence architecture, and qualification results.

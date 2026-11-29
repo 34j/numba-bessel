@@ -18,15 +18,15 @@ compilation, transfer, and launch errors fail the run.
 from a separate seed per family on both backends.
 
 Both CPU (`numba.njit`, NumPy, and CPU Array-API arrays) and CUDA GPU arrays
-(`numba-cuda-mlir` `DeviceNDArray` and CUDA Array-API arrays such as PyTorch CUDA or
-CuPy) are tested through the exact same `bessel{j,y,i,k}` and `bessel{j,y,i,k}_all`
-entrypoints.
+(PyTorch CUDA, CuPy, or any CUDA Array-API array) execute through the exact
+same `bessel{j,y,i,k}(nu, z)` and `bessel{j,y,i,k}_all(nu, z, n_end)` entrypoints
+over real orders $|\nu| < 2^{53}$ and all finite binary64 $z$.
 
-The tests use the exact dyadic split order and argument and outward FLINT bounds
+The tests use exact dyadic order and argument inputs and outward FLINT bounds
 for the error and the derivative-aware budget in `docs/algorithm.md` §4. An
 undecided comparison fails the gate. With `-s` the gate prints the oracle versions,
-case counts, worst error/budget bound and component diagnostics, and synchronized
-GPU test execution. This is empirical coverage, not a uniform error proof.
+case counts, and synchronized GPU verification. This is empirical coverage, not a
+uniform error proof.
 
 ## Opt-in extended full-range qualification gate
 
@@ -35,8 +35,8 @@ uv run pytest tests/full_range_gate.py
 ```
 
 This file is not collected by the default CI sweep. It tests FLINT-certified
-outputs and contracts across both CPU Numba and CUDA-MLIR for native `int64`
-and `uint64` shifts up to `2^64 - 1`, region seams, turning points, extreme
-range and underflow boundaries, a 6-regime stratified sweep, 5000-column
-sequences, and high-order Wronskians. Use `NUMBA_BESSEL_REQUIRE_GPU=1` with the
-driver libraries available to require a real CUDA device run.
+outputs, sequence recurrence parity, negative orders, region seams, turning points,
+extreme range and underflow boundaries, a 6-regime stratified sweep, 5000-column
+sequences across all four families, and high-order turning-point Wronskians across
+both CPU Numba and CUDA-MLIR. Use `NUMBA_BESSEL_REQUIRE_GPU=1` with the driver
+libraries available to require a real CUDA device run.

@@ -81,10 +81,19 @@ def test_oracle_accuracy_controls():
         one_ulp = math.nextafter(mid, math.inf)
     assert oracle.compare("J", 0.0, 0, z, complex(one_ulp))[0] == "pass"
     assert oracle.compare("J", 0.0, 0, z, complex(mid + 2.0**-39))[0] == "fail"
-    assert oracle.compare("J", 0.0, 8, z, 0j)[0] == "fail"  # small, but not a root
+    assert oracle.compare("J", 8.0, 0, z, 0j)[0] == "fail"  # small, but not a root
     z = complex(ROOTS[0][2])
     assert oracle.compare("J", 0.0, 0, z, 0j)[0] == "pass"  # derivative scale
     assert oracle.compare("J", 0.0, 0, z, complex(2.0**-41))[0] == "fail"
+
+
+def test_negative_order_and_origin_oracle():
+    assert oracle.output_kind("J", -2.0, 0, 0j) == "zero"
+    assert oracle.output_kind("I", -2.0, 2, 0j) == "finite"
+    assert oracle.output_kind("J", -1.5, 0, 0j) == "pole"
+    assert oracle.output_kind("I", -0.3, 0, 0j) == "pole"
+    assert oracle.compare("I", -2.0, 2, 0j, 1 + 0j, full_range=True)[0] == "pass"
+    assert oracle.compare("J", -2.0, 0, 0j, 0j, full_range=True)[0] == "pass"
 
 
 def test_oracle_detects_dropped_fraction():
@@ -92,7 +101,7 @@ def test_oracle_detects_dropped_fraction():
     with ctx.workprec(128):
         f = acb(oracle.exact(oracle.dyadic(z.real))).bessel_j(8)
         integer_order_result = complex(float(f.real.mid()))
-    assert oracle.compare("J", 0.3, 8, z, integer_order_result)[0] == "fail"
+    assert oracle.compare("J", 8.3, 0, z, integer_order_result)[0] == "fail"
 
 
 def test_unresolved_is_not_a_pass(monkeypatch):
