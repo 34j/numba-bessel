@@ -133,11 +133,11 @@ All single-point evaluations work on normalized scaled pairs $(v, s_{\text{hi}},
 For sequences $\nu, \nu+1, \dots, \nu+n_{\text{end}}-1$:
 
 1. **Zero-crossing split:** If $\nu < 0$ and $\nu + n_{\text{end}} > 0$, `[0, n_end)` splits into a reflected negative run (computed at increasing reflected order $\beta = |\alpha|$ from right to left toward $\alpha = \nu$) and a positive run, keeping recurrences strictly on $\beta \ge 0$.
-2. **Short/extreme guard:** Sequences with length $\le 3$ or extreme radii ($r_w < 2^{-400}$ or $r_w > 2^{400}$) evaluate columns pointwise via `eval_order`.
-3. **Three amortized paths (zero dynamic allocation):**
+2. **Short/extreme guard:** Sequences with length $\le 3$ or extreme radii ($r_w < 2^{-400}$ or $r_w > 2^{400}$) evaluate columns pointwise via the shared `eval_ik_scaled` core.
+3. **Three amortized paths via a single static call site (zero dynamic allocation):** To prevent CUDA-MLIR's aggressive inliner from duplicating the Olver/Airy/double-double engine across every seed, tile-anchor, re-anchor, and fallback site, `fill` calls `fill_run` once inside a 2-iteration loop and `fill_run` dispatches all paths around a single static `eval_ik_scaled` call site:
    - **Path 1 (`want_k and not want_i`, right-half-plane `K`):** Anchors $(K_{j_0}, K_{j_0+1})$ once via `eval_ik_scaled` and steps **forward** with $2^{\pm 400}$ binary rescaling into `(skh, skl)`, re-anchoring every `_REANCHOR = 256` steps in the oscillatory regime ($\beta < 1.05\rho$).
    - **Path 2 (`want_i and not want_k`, positive or negative-integer `J`/`I`, negative half-integer `Y`):** Anchors the top pair $(I_{\text{top}-1}, I_{\text{top}})$ once via `eval_ik_scaled` and marches **backward** $t = N-1 \to 0$ directly into `out[row, col]` in 1 pass using 2 scalar registers (no second normalization pass), re-anchoring every `256` steps while $\beta < 1.05\rho$.
-   - **Path 3 (`want_i and want_k`, general `Y`, left-half-plane `K`, negative noninteger `J`/`I`):** Processes sequences in fixed compile-time tiles of `_TILE = 64` using caller-supplied local buffers `(buf_i, buf_sh, buf_sl)`: sweeps backward $I$ per tile, carries forward $K$ across tiles (re-anchoring every `256` oscillatory steps), combines via `continue_value_scaled`, and recomputes any single severely cancelled column (`|val| < 1e-3 max(|ti|, |tk|)`) directly via `eval_order`.
+   - **Path 3 (`want_i and want_k`, general `Y`, left-half-plane `K`, negative noninteger `J`/`I`):** Processes sequences in fixed compile-time tiles of `_TILE = 64` using caller-supplied local buffers `(buf_i, buf_sh, buf_sl)`: sweeps backward $I$ per tile, carries forward $K$ across tiles (re-anchoring every `256` oscillatory steps), combines via `continue_value_scaled`, and recomputes any single severely cancelled column (`|val| < 1e-3 max(|ti|, |tk|)`) directly through the shared `eval_ik_scaled` engine.
 
 ---
 
@@ -162,7 +162,7 @@ For sequences $\nu, \nu+1, \dots, \nu+n_{\text{end}}-1$:
 Four modules under `src/numba_bessel/`:
 
 - **`_constants.py`**: family/status codes, recurrence tuning constants (`_TILE = 64`, `_REANCHOR = 256`, `_ORDER_LIMIT = 2.0**53`), `dd`/`cdd` constants, and lookup tables.
-- **`_kernels.py`**: parameterized `_build(compile_fn)` compiling identical `eval_one` and full-recurrence `fill` routines for both `numba.njit(fastmath=False)` and `numba_cuda_mlir.cuda.jit(device=True, fastmath=False)`. Kernels avoid `*args` unpacking (`ast.Starred`) and constant complex tuples in `co_consts` to satisfy CUDA-MLIR lowering constraints, using `cuda.local.array(_TILE, ...)` on GPU and `np.empty(_TILE, ...)` on CPU.
+- **`_kernels.py`**: parameterized `_build(compile_fn)` compiling identical `eval_one` and full-recurrence `fill` routines for both `numba.njit(fastmath=False)` and `numba_cuda_mlir.cuda.jit(device=True, fastmath=False)`. Kernels avoid `*args` unpacking (`ast.Starred`) and constant complex tuples in `co_consts` to satisfy CUDA-MLIR lowering constraints, funnel sequence anchors and fallbacks through one static `eval_ik_scaled` call site in `fill_run` (keeping post-inline GPU IR to a single engine copy), and use `cuda.local.array(_TILE, ...)` on GPU and `np.empty(_TILE, ...)` on CPU.
 - **`_main.py`**: unified user API (`besselj`, `bessely`, `besseli`, `besselk`, and `*_all`) with dynamic runtime dispatch:
   - **Scalars:** call CPU `@njit` kernels (`_eval_cpu` / `_fill_cpu`) directly.
   - **Inside CPU `@njit(fastmath=False)`:** registered via `@overload(..., prefer_literal=True)` over literal `return_status=False/True`.
@@ -178,5 +178,5 @@ Four modules under `src/numba_bessel/`:
 
 All gates compare outputs against exact-dyadic `python-flint` / `FLINT` `acb` enclosures under the derivative-scaled complex budget $2^{-40}\max\bigl(|F|, |z F'| / (16\max(1, |z|))\bigr) + 2^{-1074}$ (full-range) and $2^{-40}\max(|F|, |z F'|/16)$ (bounded corpus) on both CPU (`@njit`, NumPy, CPU Array-API) and real GPU (`numba-cuda-mlir 0.6.1`, RTX 4070 SUPER, `NUMBA_BESSEL_REQUIRE_GPU=1`):
 
-- **Unified release suite (`NUMBA_BESSEL_SWEEP=1 pytest -s`):** pending final post-edit measurement.
-- **Extended strict gate (`pytest -s tests/full_range_gate.py`):** pending final post-edit measurement.
+- **Unified release suite (`NUMBA_BESSEL_SWEEP=1 NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s`):** 73 passed, 0 failed, 0 skipped in 328.62 s (`README.md` Sybil doctests, CPU & RTX 4070 SUPER suites, negative-order gates, recurrence-vs-pointwise parity, Array-API dispatch, 2048-row sweep, and `test_oracle.py`).
+- **Extended strict gate (`NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s tests/full_range_gate.py`):** 49 passed, 0 failed, 0 skipped in 258.87 s (large orders, turning angles, seams, 6-regime sweeps, range boundaries, 5000-column sequences, extreme underflow contracts, and turning-point Wronskians on CPU and RTX 4070 SUPER).

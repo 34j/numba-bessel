@@ -1164,55 +1164,6 @@ def _build(compile_fn):
         return va_n * fac, vb_n, shb_n, slb_n, True
 
     @compile_fn
-    def anchor_pair(mu, j_lo, j_hi, w, rw, rho, wq, conj_w, for_i):
-        ih0, sih0, sil0, kh0, skh0, skl0, st0 = eval_ik_scaled(
-            mu, j_lo, w, rw, rho, wq, conj_w, for_i, not for_i
-        )
-        if st0 != OK:
-            return _ZERO, _ZERO, 0.0, 0.0, st0, False
-        ih1, sih1, sil1, kh1, skh1, skl1, st1 = eval_ik_scaled(
-            mu, j_hi, w, rw, rho, wq, conj_w, for_i, not for_i
-        )
-        if st1 != OK:
-            return _ZERO, _ZERO, 0.0, 0.0, st1, False
-        if for_i:
-            va, vb, sh, sl, ok = align_pair(ih0, sih0, sil0, ih1, sih1, sil1)
-        else:
-            va, vb, sh, sl, ok = align_pair(kh0, skh0, skl0, kh1, skh1, skl1)
-        return va, vb, sh, sl, OK, ok
-
-    @compile_fn
-    def fill_run_direct(
-        kind,
-        mu,
-        j_start,
-        count,
-        col_start,
-        col_step,
-        neg,
-        w,
-        rw,
-        rho,
-        wq,
-        conj_w,
-        left,
-        lip,
-        turn,
-        x,
-        y,
-        out,
-        row,
-    ):
-        for t in range(count):
-            val, st = eval_order(
-                kind, mu, j_start + t, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y
-            )
-            if st != OK:
-                return fail(out, row, st)
-            out[row, col_start + col_step * t] = val
-        return OK
-
-    @compile_fn
     def fill_run(
         kind,
         mu,
@@ -1237,280 +1188,355 @@ def _build(compile_fn):
         buf_sh,
         buf_sl,
     ):
-        if count <= 3 or rw < 2.0**-400 or rw > 2.0**400:
-            return fill_run_direct(
-                kind,
-                mu,
-                j_start,
-                count,
-                col_start,
-                col_step,
-                neg,
-                w,
-                rw,
-                rho,
-                wq,
-                conj_w,
-                left,
-                lip,
-                turn,
-                x,
-                y,
-                out,
-                row,
-            )
-
         want_i, want_k = need_ik(kind, mu, left, neg)
         inv = 1.0 / w
-
-        # Path 1: single-component forward K recurrence (0 scratch array).
-        if want_k and not want_i:
-            ka, kb, skh, skl, st, ok = anchor_pair(
-                mu, j_start, j_start + 1, w, rw, rho, wq, conj_w, False
-            )
-            if st != OK:
-                return fail(out, row, st)
-            if not ok:
-                return fill_run_direct(
-                    kind,
-                    mu,
-                    j_start,
-                    count,
-                    col_start,
-                    col_step,
-                    neg,
-                    w,
-                    rw,
-                    rho,
-                    wq,
-                    conj_w,
-                    left,
-                    lip,
-                    turn,
-                    x,
-                    y,
-                    out,
-                    row,
-                )
-            for t in range(count):
-                jt = j_start + t
-                if t > 0 and t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t + 1 < count:
-                    ka, kb, skh, skl, st, ok = anchor_pair(
-                        mu, jt, jt + 1, w, rw, rho, wq, conj_w, False
-                    )
-                    if st != OK:
-                        return fail(out, row, st)
-                    if not ok:
-                        return fill_run_direct(
-                            kind,
-                            mu,
-                            j_start,
-                            count,
-                            col_start,
-                            col_step,
-                            neg,
-                            w,
-                            rw,
-                            rho,
-                            wq,
-                            conj_w,
-                            left,
-                            lip,
-                            turn,
-                            x,
-                            y,
-                            out,
-                            row,
-                        )
-                val_s, sh_s, sl_s, _ = continue_value_scaled(
-                    kind, _ZERO, 0.0, 0.0, ka, skh, skl, mu, int(jt % 4), left, lip, turn, neg
-                )
-                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
-                if st_f != OK:
-                    return fail(out, row, st_f)
-                out[row, col_start + col_step * t] = val
-                if t + 1 < count:
-                    kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
-                    ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
-            return OK
-
-        # Path 2: single-component top-anchored backward Miller I recurrence (0 scratch array).
-        if want_i and not want_k:
-            j_top = j_start + count - 1
-            ia, ib, sih, sil, st, ok = anchor_pair(
-                mu, j_top - 1, j_top, w, rw, rho, wq, conj_w, True
-            )
-            if st != OK:
-                return fail(out, row, st)
-            if not ok:
-                return fill_run_direct(
-                    kind,
-                    mu,
-                    j_start,
-                    count,
-                    col_start,
-                    col_step,
-                    neg,
-                    w,
-                    rw,
-                    rho,
-                    wq,
-                    conj_w,
-                    left,
-                    lip,
-                    turn,
-                    x,
-                    y,
-                    out,
-                    row,
-                )
-            for step in range(count):
-                t = count - 1 - step
-                jt = j_start + t
-                if step > 0 and step % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t >= 1:
-                    ia, ib, sih, sil, st, ok = anchor_pair(
-                        mu, jt - 1, jt, w, rw, rho, wq, conj_w, True
-                    )
-                    if st != OK:
-                        return fail(out, row, st)
-                    if not ok:
-                        return fill_run_direct(
-                            kind,
-                            mu,
-                            j_start,
-                            count,
-                            col_start,
-                            col_step,
-                            neg,
-                            w,
-                            rw,
-                            rho,
-                            wq,
-                            conj_w,
-                            left,
-                            lip,
-                            turn,
-                            x,
-                            y,
-                            out,
-                            row,
-                        )
-                val_s, sh_s, sl_s, _ = continue_value_scaled(
-                    kind, ib, sih, sil, _ZERO, 0.0, 0.0, mu, int(jt % 4), left, lip, turn, neg
-                )
-                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
-                if st_f != OK:
-                    return fail(out, row, st_f)
-                out[row, col_start + col_step * t] = val
-                if t > 1:
-                    ic = (2.0 * (float(jt - 1) + mu) * inv) * ia + ib
-                    ia, ib, sih, sil = rescale_pair(ic, ia, sih, sil)
-                elif t == 1:
-                    ib = ia
-            return OK
-
-        # Path 3: fixed-tile 2-component recurrence (I backward per tile, K forward).
-        ka = _ZERO
-        kb = _ZERO
+        mode = (
+            0
+            if count <= 3 or rw < 2.0**-400 or rw > 2.0**400
+            else (1 if want_k and not want_i else (2 if want_i and not want_k else 3))
+        )
+        t = 0
+        step = 0
+        a = 0
+        k = 0
+        b = 0
+        tlen = 0
+        tile_ready = False
+        need_k_anchor = True
+        cancel_retry = False
+        ka = kb = _ZERO
         skh = skl = 0.0
-        for a in range(0, count, _TILE):
-            b = min(a + _TILE, count)
-            tlen = b - a
-            if tlen == 1:
-                ja = j_start + a
-                ih, sih, sil, _, _, _, st = eval_ik_scaled(
-                    mu, ja, w, rw, rho, wq, conj_w, True, False
-                )
-                if st != OK:
-                    return fail(out, row, st)
-                buf_i[0] = ih
-                buf_sh[0] = sih
-                buf_sl[0] = sil
+        ia = ib = _ZERO
+        sih = sil = 0.0
+        req_tag = 0
+        req_count = 0
+        req_j0 = 0
+        req_wi = False
+        req_wk = False
+
+        while True:
+            if mode == 0:
+                if t >= count:
+                    return OK
+                jt = j_start + t
+                if (
+                    want_i
+                    and not want_k
+                    and mu == 0.0
+                    and jt == 1
+                    and rw < 2.0**-1022
+                    and (x == 0.0 or y == 0.0)
+                ):
+                    units = int(rw / _MIN_SUBNORMAL)
+                    away = (kind == I) == (y == 0.0)
+                    sub = (units // 2 + int(away and units % 2 != 0)) * _MIN_SUBNORMAL
+                    if sub == 0.0:
+                        return fail(out, row, NUMERICAL_FAILURE)
+                    val_sub = (
+                        complex(math.copysign(sub, x), 0.0)
+                        if y == 0.0
+                        else complex(0.0, math.copysign(sub, y))
+                    )
+                    if neg and kind == J:
+                        val_sub = -val_sub
+                    out[row, col_start + col_step * t] = val_sub
+                    t += 1
+                    continue
+                req_tag = 0
+                req_count = 1
+                req_j0 = jt
+                req_wi = want_i
+                req_wk = want_k
+            elif mode == 1:
+                req_tag = 1
+                req_count = 2
+                req_j0 = j_start + t
+                req_wi = False
+                req_wk = True
+            elif mode == 2:
+                t_cur = count - 1 - step
+                req_tag = 2
+                req_count = 2
+                req_j0 = j_start + t_cur - 1
+                req_wi = True
+                req_wk = False
             else:
-                j_tile_top = j_start + b - 1
-                ia, ib, sih, sil, st, ok = anchor_pair(
-                    mu, j_tile_top - 1, j_tile_top, w, rw, rho, wq, conj_w, True
+                b = min(a + _TILE, count)
+                tlen = b - a
+                if not tile_ready:
+                    req_tag = 3
+                    req_wi = True
+                    req_wk = False
+                    if tlen == 1:
+                        req_count = 1
+                        req_j0 = j_start + a
+                    else:
+                        req_count = 2
+                        req_j0 = j_start + b - 2
+                elif cancel_retry:
+                    req_tag = 5
+                    req_count = 1
+                    req_j0 = j_start + a + k
+                    req_wi = want_i
+                    req_wk = want_k
+                elif need_k_anchor:
+                    t_cur = a + k
+                    req_tag = 4
+                    req_count = 2 if t_cur + 1 < count else 1
+                    req_j0 = j_start + t_cur
+                    req_wi = False
+                    req_wk = True
+                else:
+                    req_tag = 6
+                    req_count = 0
+                    req_j0 = 0
+                    req_wi = False
+                    req_wk = False
+
+            p_ih0 = p_kh0 = p_ih1 = p_kh1 = _ZERO
+            p_sih0 = p_sil0 = p_skh0 = p_skl0 = 0.0
+            p_sih1 = p_sil1 = p_skh1 = p_skl1 = 0.0
+            for r_idx in range(req_count):
+                r_ih, r_sih, r_sil, r_kh, r_skh, r_skl, r_st = eval_ik_scaled(
+                    mu, req_j0 + r_idx, w, rw, rho, wq, conj_w, req_wi, req_wk
                 )
-                if st != OK:
-                    return fail(out, row, st)
-                if not ok:
-                    return fill_run_direct(
+                if r_st != OK:
+                    return fail(out, row, r_st)
+                if r_idx == 0:
+                    p_ih0, p_sih0, p_sil0, p_kh0, p_skh0, p_skl0 = (
+                        r_ih,
+                        r_sih,
+                        r_sil,
+                        r_kh,
+                        r_skh,
+                        r_skl,
+                    )
+                else:
+                    p_ih1, p_sih1, p_sil1, p_kh1, p_skh1, p_skl1 = (
+                        r_ih,
+                        r_sih,
+                        r_sil,
+                        r_kh,
+                        r_skh,
+                        r_skl,
+                    )
+
+            pa = pb = _ZERO
+            psh = psl = 0.0
+            pair_ok = True
+            if req_count == 2:
+                if req_wi:
+                    a0, a0h, a0l, a1, a1h, a1l = (
+                        p_ih0,
+                        p_sih0,
+                        p_sil0,
+                        p_ih1,
+                        p_sih1,
+                        p_sil1,
+                    )
+                else:
+                    a0, a0h, a0l, a1, a1h, a1l = (
+                        p_kh0,
+                        p_skh0,
+                        p_skl0,
+                        p_kh1,
+                        p_skh1,
+                        p_skl1,
+                    )
+                pa, pb, psh, psl, pair_ok = align_pair(a0, a0h, a0l, a1, a1h, a1l)
+
+            if req_tag == 0:
+                jt = j_start + t
+                val_s, sh_s, sl_s, _ = continue_value_scaled(
+                    kind,
+                    p_ih0,
+                    p_sih0,
+                    p_sil0,
+                    p_kh0,
+                    p_skh0,
+                    p_skl0,
+                    mu,
+                    int(jt % 4),
+                    left,
+                    lip,
+                    turn,
+                    neg,
+                )
+                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                if st_f != OK:
+                    return fail(out, row, st_f)
+                out[row, col_start + col_step * t] = val
+                t += 1
+                continue
+            if req_tag == 1:
+                if not pair_ok:
+                    mode = 0
+                    t = 0
+                    continue
+                ka, kb, skh, skl = pa, pb, psh, psl
+                while t < count:
+                    jt = j_start + t
+                    val_s, sh_s, sl_s, _ = continue_value_scaled(
                         kind,
+                        _ZERO,
+                        0.0,
+                        0.0,
+                        ka,
+                        skh,
+                        skl,
                         mu,
-                        j_start,
-                        count,
-                        col_start,
-                        col_step,
-                        neg,
-                        w,
-                        rw,
-                        rho,
-                        wq,
-                        conj_w,
+                        int(jt % 4),
                         left,
                         lip,
                         turn,
-                        x,
-                        y,
-                        out,
-                        row,
+                        neg,
                     )
-                buf_i[tlen - 1] = ib
-                buf_sh[tlen - 1] = sih
-                buf_sl[tlen - 1] = sil
-                buf_i[tlen - 2] = ia
-                buf_sh[tlen - 2] = sih
-                buf_sl[tlen - 2] = sil
-                hi = ib
-                cur = ia
-                for k in range(tlen - 3, -1, -1):
-                    j_mid = j_start + a + k + 1
-                    nxt = (2.0 * (float(j_mid) + mu) * inv) * cur + hi
-                    cur, hi, sih, sil = rescale_pair(nxt, cur, sih, sil)
-                    buf_i[k] = cur
-                    buf_sh[k] = sih
-                    buf_sl[k] = sil
+                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                    if st_f != OK:
+                        return fail(out, row, st_f)
+                    out[row, col_start + col_step * t] = val
+                    if t + 1 < count:
+                        kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
+                        ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
+                    t += 1
+                    if (
+                        t < count
+                        and t % _REANCHOR == 0
+                        and (float(j_start + t) + mu) < 1.05 * rho
+                        and t + 1 < count
+                    ):
+                        break
+                if t >= count:
+                    return OK
+                continue
+            if req_tag == 2:
+                if not pair_ok:
+                    mode = 0
+                    t = 0
+                    continue
+                ia, ib, sih, sil = pa, pb, psh, psl
+                while step < count:
+                    t_cur = count - 1 - step
+                    jt = j_start + t_cur
+                    val_s, sh_s, sl_s, _ = continue_value_scaled(
+                        kind,
+                        ib,
+                        sih,
+                        sil,
+                        _ZERO,
+                        0.0,
+                        0.0,
+                        mu,
+                        int(jt % 4),
+                        left,
+                        lip,
+                        turn,
+                        neg,
+                    )
+                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                    if st_f != OK:
+                        return fail(out, row, st_f)
+                    out[row, col_start + col_step * t_cur] = val
+                    if t_cur > 1:
+                        ic = (2.0 * (float(jt - 1) + mu) * inv) * ia + ib
+                        ia, ib, sih, sil = rescale_pair(ic, ia, sih, sil)
+                    elif t_cur == 1:
+                        ib = ia
+                    step += 1
+                    if (
+                        step < count
+                        and step % _REANCHOR == 0
+                        and (count - 1 - step) >= 1
+                        and (float(j_start + count - 1 - step) + mu) < 1.05 * rho
+                    ):
+                        break
+                if step >= count:
+                    return OK
+                continue
+            if req_tag == 3:
+                if tlen == 1:
+                    buf_i[0] = p_ih0
+                    buf_sh[0] = p_sih0
+                    buf_sl[0] = p_sil0
+                else:
+                    if not pair_ok:
+                        mode = 0
+                        t = 0
+                        continue
+                    buf_i[tlen - 1] = pb
+                    buf_sh[tlen - 1] = psh
+                    buf_sl[tlen - 1] = psl
+                    buf_i[tlen - 2] = pa
+                    buf_sh[tlen - 2] = psh
+                    buf_sl[tlen - 2] = psl
+                    hi = pb
+                    cur = pa
+                    sih_t = psh
+                    sil_t = psl
+                    for kk in range(tlen - 3, -1, -1):
+                        j_mid = j_start + a + kk + 1
+                        nxt = (2.0 * (float(j_mid) + mu) * inv) * cur + hi
+                        cur, hi, sih_t, sil_t = rescale_pair(nxt, cur, sih_t, sil_t)
+                        buf_i[kk] = cur
+                        buf_sh[kk] = sih_t
+                        buf_sl[kk] = sil_t
+                tile_ready = True
+                k = 0
+                need_k_anchor = a == 0 or (
+                    a % _REANCHOR == 0 and (float(j_start + a) + mu) < 1.05 * rho
+                )
+                if need_k_anchor:
+                    continue
+            elif req_tag == 4:
+                if req_count == 2:
+                    if not pair_ok:
+                        mode = 0
+                        t = 0
+                        continue
+                    ka, kb, skh, skl = pa, pb, psh, psl
+                else:
+                    ka, skh, skl = p_kh0, p_skh0, p_skl0
+                need_k_anchor = False
+            elif req_tag == 5:
+                t_cur = a + k
+                jt = j_start + t_cur
+                val_s, sh_s, sl_s, _ = continue_value_scaled(
+                    kind,
+                    p_ih0,
+                    p_sih0,
+                    p_sil0,
+                    p_kh0,
+                    p_skh0,
+                    p_skl0,
+                    mu,
+                    int(jt % 4),
+                    left,
+                    lip,
+                    turn,
+                    neg,
+                )
+                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                if st_f != OK:
+                    return fail(out, row, st_f)
+                out[row, col_start + col_step * t_cur] = val
+                if t_cur + 1 < count:
+                    kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
+                    ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
+                k += 1
+                cancel_retry = False
+                if k == tlen:
+                    a += _TILE
+                    tile_ready = False
+                    if a >= count:
+                        return OK
+                    continue
+                if (a + k) % _REANCHOR == 0 and (float(j_start + a + k) + mu) < 1.05 * rho:
+                    need_k_anchor = True
+                    continue
 
-            for k in range(tlen):
-                t = a + k
-                jt = j_start + t
-                if t == 0 or (
-                    t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho and t + 1 < count
-                ):
-                    ka, kb, skh, skl, st, ok = anchor_pair(
-                        mu, jt, jt + 1, w, rw, rho, wq, conj_w, False
-                    )
-                    if st != OK:
-                        return fail(out, row, st)
-                    if not ok:
-                        return fill_run_direct(
-                            kind,
-                            mu,
-                            j_start,
-                            count,
-                            col_start,
-                            col_step,
-                            neg,
-                            w,
-                            rw,
-                            rho,
-                            wq,
-                            conj_w,
-                            left,
-                            lip,
-                            turn,
-                            x,
-                            y,
-                            out,
-                            row,
-                        )
-                elif t + 1 == count and t % _REANCHOR == 0 and (float(jt) + mu) < 1.05 * rho:
-                    _, _, _, ka, skh, skl, st = eval_ik_scaled(
-                        mu, jt, w, rw, rho, wq, conj_w, False, True
-                    )
-                    if st != OK:
-                        return fail(out, row, st)
-
+            while k < tlen:
+                t_cur = a + k
+                jt = j_start + t_cur
                 val_s, sh_s, sl_s, cancelled = continue_value_scaled(
                     kind,
                     buf_i[k],
@@ -1527,18 +1553,29 @@ def _build(compile_fn):
                     neg,
                 )
                 if cancelled:
-                    val, st_f = eval_order(
-                        kind, mu, jt, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y
-                    )
-                else:
-                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                    cancel_retry = True
+                    break
+                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
                     return fail(out, row, st_f)
-                out[row, col_start + col_step * t] = val
-                if t + 1 < count:
+                out[row, col_start + col_step * t_cur] = val
+                if t_cur + 1 < count:
                     kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
                     ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
-        return OK
+                k += 1
+                if (
+                    k < tlen
+                    and (a + k) % _REANCHOR == 0
+                    and (float(j_start + a + k) + mu) < 1.05 * rho
+                ):
+                    need_k_anchor = True
+                    break
+
+            if not cancel_retry and not need_k_anchor:
+                a += _TILE
+                tile_ready = False
+                if a >= count:
+                    return OK
 
     @compile_fn
     def fill(kind, nu, z, out, row, buf_i, buf_sh, buf_sl):
@@ -1584,15 +1621,33 @@ def _build(compile_fn):
             neg_len = -m0 if mu0 >= 0.0 else 1 - m0
             split = min(n_out, neg_len)
 
-        if split > 0:
-            st_neg = fill_run(
+        for half in range(2):
+            if half == 0:
+                if split == 0:
+                    continue
+                mu_r = -mu0
+                j_start = -(m0 + split - 1)
+                count = split
+                col_start = split - 1
+                col_step = -1
+                neg = True
+            else:
+                if split >= n_out:
+                    continue
+                mu_r = mu0
+                j_start = m0 + split
+                count = n_out - split
+                col_start = split
+                col_step = 1
+                neg = False
+            st_run = fill_run(
                 kind,
-                -mu0,
-                -(m0 + split - 1),
-                split,
-                split - 1,
-                -1,
-                True,
+                mu_r,
+                j_start,
+                count,
+                col_start,
+                col_step,
+                neg,
                 w,
                 rw,
                 rho,
@@ -1609,34 +1664,8 @@ def _build(compile_fn):
                 buf_sh,
                 buf_sl,
             )
-            if st_neg != OK:
-                return st_neg
-
-        if split < n_out:
-            return fill_run(
-                kind,
-                mu0,
-                m0 + split,
-                n_out - split,
-                split,
-                1,
-                False,
-                w,
-                rw,
-                rho,
-                wq,
-                conj_w,
-                left,
-                lip,
-                turn,
-                x,
-                y,
-                out,
-                row,
-                buf_i,
-                buf_sh,
-                buf_sl,
-            )
+            if st_run != OK:
+                return st_run
         return OK
 
     return eval_one, fill
