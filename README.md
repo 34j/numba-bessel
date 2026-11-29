@@ -32,38 +32,79 @@
 
 ---
 
-**Documentation**: <a href="https://numba-bessel.readthedocs.io" target="_blank">https://numba-bessel.readthedocs.io </a>
+**Documentation**: <a href="https://numba-bessel.readthedocs.io" target="_blank">https://numba-bessel.readthedocs.io</a>
 
-**Source Code**: <a href="https://github.com/34j/numba-bessel" target="_blank">https://github.com/34j/numba-bessel </a>
+**Source Code**: <a href="https://github.com/34j/numba-bessel" target="_blank">https://github.com/34j/numba-bessel</a>
 
 ---
 
-Bessel functions in numba / numba-cuda-mlir
+Compute principal-sheet complex Bessel functions (`J`, `Y`, `I`, `K`) across all
+finite `binary64` arguments and exact split orders `nu + n` (`0 <= nu < 1`,
+`0 <= n < 2^64`) on CPU (Numba / NumPy / Array API / `@njit`) and CUDA
+(PyTorch / CuPy / `numba-cuda-mlir`) through a single unified API.
 
 ## Installation
-
-Install this via pip (or your favourite package manager):
 
 ```shell
 pip install numba-bessel
 ```
 
-## Supported inputs
+For GPU execution via `numba-cuda-mlir`:
 
-Compute principal-sheet complex `J`, `Y`, `I`, and `K` across all finite
-binary64 `z`, exact split orders `ν + n` (`0 ≤ ν < 1`, nonnegative native
-integer shift `n` up to `uint64` max), and arbitrary allocatable nonnegative
-sequence lengths `n_end`. Both single-value `(nu, z, n=0)` and sequence
-`*_all(nu, z, n_end)` CPU `numba.njit` functions are provided alongside the
-CUDA-MLIR batch kernel `bessel_cuda(..., first=0)`.
+```shell
+pip install "numba-bessel[cuda]"
+```
 
-Both signed-zero sides of the negative-real cut (`complex(x, ±0.0)`) are
-supported. Invalid inputs report `OUT_OF_DOMAIN`; origin singularities report
-`SINGULAR`; representable-range exits report `RANGE_ERROR` (overflow) or
-`NUMERICAL_FAILURE` (underflow / unresolved evaluation), filling failed rows
-with complex NaNs (`nan+nanj`).
+## Usage
 
-See the [usage guide](https://github.com/34j/numba-bessel/blob/main/docs/usage.md),
-[full-range architecture and qualification](https://github.com/34j/numba-bessel/blob/main/docs/full-range.md),
-[literature findings](https://github.com/34j/numba-bessel/blob/main/docs/findings.md),
-and [mathematical derivation](https://github.com/34j/numba-bessel/blob/main/docs/algorithm.md).
+### CPU (NumPy, scalars, and inside `@njit`)
+
+```python
+import numpy as np
+from numba import njit
+from numba_bessel import OK, besselj, besselj_all, besselk
+
+# Single order nu + n (broadcasts across Array-API arrays)
+nu = np.array([0.3, 0.5])
+z = np.array([1.2 + 0.4j, complex(-2.0, -0.0)])  # negative-real cut lips use ±0.0
+vals = besselj(nu, z, n=2)
+assert vals.shape == (2,) and np.isfinite(vals).all()
+
+# Sequence of orders nu + first + k for k = 0..n_end - 1
+seq, status = besselj_all(0.3, z, n_end=4, first=1, return_status=True)
+assert seq.shape == (2, 4) and np.all(status == OK)
+
+# Failed evaluations return nan+nanj and diagnostic status codes
+bad_val, bad_status = besselk(0.0, 0.0j, return_status=True)
+assert np.isnan(bad_val) and bad_status != OK
+
+# Direct use inside @njit (scalar inputs and return_status)
+@njit(fastmath=False)
+def eval_inside_njit(nu_s: float, z_s: complex) -> complex:
+    return besselj(nu_s, z_s, 3)
+
+assert np.isfinite(eval_inside_njit(0.3, 1.5 + 0.25j))
+```
+
+### GPU (PyTorch CUDA, CuPy, or `DeviceNDArray`)
+
+The same functions dispatch to CUDA automatically when given GPU arrays via
+[`array-api-compat`](https://data-apis.org/array-api-compat/) or
+`numba_cuda_mlir`:
+
+<!-- skip: next -->
+
+```python
+import torch
+from numba_bessel import besselj, besselj_all
+
+torch.set_default_device("cuda")
+nu = torch.tensor([0.3, 0.5], dtype=torch.float64)
+z = torch.tensor([1.2 + 0.4j, complex(-2.0, -0.0)], dtype=torch.complex128)
+
+vals = besselj(nu, z, n=2)
+seq = besselj_all(0.3, z, n_end=4)  # shape: (2, 4) on cuda:0
+```
+
+See the [algorithm reference](docs/algorithm.md) for the mathematical proofs,
+regional numerical portfolio, literature comparison, and qualification results.

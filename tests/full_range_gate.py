@@ -246,7 +246,7 @@ def test_cpu_explicit_full_range_gate(api, family, corpus, require_finite):
 
     @njit(fastmath=False)
     def run(nu, z, shift):
-        return scalar(nu, z, shift)
+        return scalar(nu, z, shift, return_status=True)
 
     source = regular_cases(corpus, family) if require_finite else checked_cases(corpus, family)
     rows = ((c, *run(c.nu, c.z, native_shift(c.n))) for c in source)
@@ -279,7 +279,7 @@ def test_long_sequence_beyond_former_cap(api, gpu):
 
     @njit(fastmath=False)
     def run(nu_in, z_in, n_end):
-        return api.besselj_all(nu_in, z_in, n_end)
+        return api.besselj_all(nu_in, z_in, n_end, return_status=True)
 
     cpu_vals, cpu_status = run(nu, z, length)
     assert cpu_status == OK
@@ -289,13 +289,13 @@ def test_long_sequence_beyond_former_cap(api, gpu):
     cuda = gpu
     nu_d = cuda.to_device(np.array([nu], dtype=np.float64))
     z_d = cuda.to_device(np.array([z], dtype=np.complex128))
-    dest_d = cuda.device_array((1, length), dtype=np.complex128)
-    st_d = cuda.device_array(1, dtype=np.int32)
-    api.bessel_cuda[1, 1](api.J, nu_d, z_d, dest_d, st_d, 0)
+    dest_d, st_d = api.besselj_all(nu_d, z_d, length, first=0, return_status=True)
+    vals_only_d = api.besselj_all(nu_d, z_d, length)
     cuda.synchronize()
     cuda_vals = dest_d.copy_to_host()[0]
     cuda_status = int(st_d.copy_to_host()[0])
     assert cuda_status == OK
+    assert np.array_equal(vals_only_d.copy_to_host()[0], cuda_vals)
     assert np.isfinite(cuda_vals).all()
     assert np.max(np.abs(cpu_vals - cuda_vals)) < 1e-14
 
@@ -333,8 +333,10 @@ def test_cuda_extreme_range_and_underflow_contracts(api, cuda_batch, family):
     fn = getattr(api, f"bessel{family.lower()}")
     for nu, n, z, expected_status in per_family[family]:
         n_arg = native_shift(n)
-        cpu_val, cpu_st = fn(nu, z, n_arg)
+        cpu_val, cpu_st = fn(nu, z, n_arg, return_status=True)
         reject(cpu_val, cpu_st, f"CPU {family} n={n} z={z}", expected=(expected_status,))
+        cpu_only = fn(nu, z, n_arg)
+        assert np.isnan(cpu_only.real) and np.isnan(cpu_only.imag)
         vals, sts = cuda_batch((Case(nu, n, z, "contract"),), 1, first=n_arg)
         reject(vals[0], sts[0], f"CUDA {family} n={n} z={z}", expected=(expected_status,))
 
@@ -349,19 +351,19 @@ def test_large_order_turning_wronskians(api, gpu):
     for nu, n, z_jy, z_ik in cases:
         n0 = native_shift(n)
         n1 = native_shift(n + 1)
-        ja, s1 = api.besselj(nu, z_jy, n0)
-        jb, s2 = api.besselj(nu, z_jy, n1)
-        ya, s3 = api.bessely(nu, z_jy, n0)
-        yb, s4 = api.bessely(nu, z_jy, n1)
+        ja, s1 = api.besselj(nu, z_jy, n0, return_status=True)
+        jb, s2 = api.besselj(nu, z_jy, n1, return_status=True)
+        ya, s3 = api.bessely(nu, z_jy, n0, return_status=True)
+        yb, s4 = api.bessely(nu, z_jy, n1, return_status=True)
         assert (s1, s2, s3, s4) == (OK, OK, OK, OK)
         w = ja * yb - jb * ya
         exp = -2.0 / (math.pi * z_jy)
         assert abs(w - exp) <= 1e-13 * abs(exp)
         if z_ik is not None:
-            ia, s5 = api.besseli(nu, z_ik, n0)
-            ib, s6 = api.besseli(nu, z_ik, n1)
-            ka, s7 = api.besselk(nu, z_ik, n0)
-            kb, s8 = api.besselk(nu, z_ik, n1)
+            ia, s5 = api.besseli(nu, z_ik, n0, return_status=True)
+            ib, s6 = api.besseli(nu, z_ik, n1, return_status=True)
+            ka, s7 = api.besselk(nu, z_ik, n0, return_status=True)
+            kb, s8 = api.besselk(nu, z_ik, n1, return_status=True)
             assert (s5, s6, s7, s8) == (OK, OK, OK, OK)
             wik = ia * kb + ib * ka
             eik = 1.0 / z_ik
@@ -371,28 +373,23 @@ def test_large_order_turning_wronskians(api, gpu):
     cuda = gpu
     for nu, n, z_jy, z_ik in cases:
         nu_d = cuda.to_device(np.array([nu], dtype=np.float64))
-        st_d = cuda.device_array(1, dtype=np.int32)
-        out_j = cuda.device_array((1, 2), dtype=np.complex128)
-        out_y = cuda.device_array((1, 2), dtype=np.complex128)
         z_d = cuda.to_device(np.array([z_jy], dtype=np.complex128))
         first = native_shift(n)
-        api.bessel_cuda[1, 1](api.J, nu_d, z_d, out_j, st_d, first)
-        assert st_d.copy_to_host()[0] == OK
-        api.bessel_cuda[1, 1](api.Y, nu_d, z_d, out_y, st_d, first)
-        assert st_d.copy_to_host()[0] == OK
+        out_j, st_j = api.besselj_all(nu_d, z_d, 2, first=first, return_status=True)
+        assert st_j.copy_to_host()[0] == OK
+        out_y, st_y = api.bessely_all(nu_d, z_d, 2, first=first, return_status=True)
+        assert st_y.copy_to_host()[0] == OK
         jv = out_j.copy_to_host()[0]
         yv = out_y.copy_to_host()[0]
         w = jv[0] * yv[1] - jv[1] * yv[0]
         exp = -2.0 / (math.pi * z_jy)
         assert abs(w - exp) <= 1e-13 * abs(exp)
         if z_ik is not None:
-            out_i = cuda.device_array((1, 2), dtype=np.complex128)
-            out_k = cuda.device_array((1, 2), dtype=np.complex128)
             zik_d = cuda.to_device(np.array([z_ik], dtype=np.complex128))
-            api.bessel_cuda[1, 1](api.I, nu_d, zik_d, out_i, st_d, first)
-            assert st_d.copy_to_host()[0] == OK
-            api.bessel_cuda[1, 1](api.K, nu_d, zik_d, out_k, st_d, first)
-            assert st_d.copy_to_host()[0] == OK
+            out_i, st_i = api.besseli_all(nu_d, zik_d, 2, first=first, return_status=True)
+            assert st_i.copy_to_host()[0] == OK
+            out_k, st_k = api.besselk_all(nu_d, zik_d, 2, first=first, return_status=True)
+            assert st_k.copy_to_host()[0] == OK
             iv = out_i.copy_to_host()[0]
             kv = out_k.copy_to_host()[0]
             wik = iv[0] * kv[1] + iv[1] * kv[0]

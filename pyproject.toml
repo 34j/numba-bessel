@@ -24,6 +24,7 @@ classifiers = [
   "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
+  "array-api-compat>=1.13",
   "numba>=0.63",
   "numpy>=1.22",
 ]
@@ -57,9 +58,8 @@ docs = [
 extend = ".venv/ruff.toml"
 # Numba specializes these callables from runtime signatures. Exact float
 # equality checks deliberately detect representable boundary cases.
-lint.extend-per-file-ignores."src/numba_bessel/_cpu.py" = [ "ANN", "DOC201" ]
-lint.extend-per-file-ignores."src/numba_bessel/_cuda.py" = [ "ANN" ]
 lint.extend-per-file-ignores."src/numba_bessel/_kernels.py" = [ "ANN", "DOC201", "PLR1714", "RUF069", "SIM109" ]
+lint.extend-per-file-ignores."src/numba_bessel/_main.py" = [ "ANN", "DOC201" ]
 lint.extend-per-file-ignores."tests/**/*.py" = [ "DOC201", "PT018", "SIM102" ]
 
 [tool.pyproject-fmt]

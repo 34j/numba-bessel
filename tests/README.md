@@ -17,12 +17,16 @@ compilation, transfer, and launch errors fail the run.
 `NUMBA_BESSEL_SWEEP=1` adds 2048 deterministic stratified rows
 from a separate seed per family on both backends.
 
+Both CPU (`numba.njit`, NumPy, and CPU Array-API arrays) and CUDA GPU arrays
+(`numba-cuda-mlir` `DeviceNDArray` and CUDA Array-API arrays such as PyTorch CUDA or
+CuPy) are tested through the exact same `bessel{j,y,i,k}` and `bessel{j,y,i,k}_all`
+entrypoints.
+
 The tests use the exact dyadic split order and argument and outward FLINT bounds
-for the error and the derivative-aware budget in `docs/algorithm.md` §9. An
+for the error and the derivative-aware budget in `docs/algorithm.md` §4. An
 undecided comparison fails the gate. With `-s` the gate prints the oracle versions,
 case counts, worst error/budget bound and component diagnostics, and synchronized
-GPU launch wall times (including JIT on cold launches). Times are diagnostic, not
-performance assertions. This is empirical coverage, not a uniform error proof.
+GPU test execution. This is empirical coverage, not a uniform error proof.
 
 ## Opt-in extended full-range qualification gate
 

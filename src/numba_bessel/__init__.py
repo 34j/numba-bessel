@@ -1,7 +1,7 @@
 from importlib.metadata import version
-from typing import Any
 
-from ._cpu import (
+from ._constants import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, RANGE_ERROR, SINGULAR
+from ._main import (
     besseli,
     besseli_all,
     besselj,
@@ -11,7 +11,6 @@ from ._cpu import (
     bessely,
     bessely_all,
 )
-from ._kernels import NUMERICAL_FAILURE, OK, OUT_OF_DOMAIN, RANGE_ERROR, SINGULAR, I, J, K, Y
 
 __version__ = version("numba-bessel")
 __all__ = [
@@ -20,10 +19,6 @@ __all__ = [
     "OUT_OF_DOMAIN",
     "RANGE_ERROR",
     "SINGULAR",
-    "I",
-    "J",
-    "K",
-    "Y",
     "besseli",
     "besseli_all",
     "besselj",
@@ -33,11 +28,3 @@ __all__ = [
     "bessely",
     "bessely_all",
 ]
-
-
-def __getattr__(name: str) -> Any:
-    if name == "bessel_cuda":
-        from ._cuda import bessel_cuda
-
-        return bessel_cuda
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
