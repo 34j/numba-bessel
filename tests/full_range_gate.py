@@ -12,7 +12,7 @@ import pytest
 from numba import njit
 
 from numba_bessel import NUMERICAL_FAILURE, OK, RANGE_ERROR
-from tests._cases import FAMILIES, Case
+from tests._cases import FAMILIES, FAMILY_NAMES, ORDINARY_FAMILIES, Case
 from tests._flint_oracle import output_kind
 from tests.test_main import reject, score
 
@@ -23,7 +23,7 @@ def large_order_cases(family):
     # Above order**2, the fixed-order oscillatory limit is well-conditioned
     # even near 2^53. These are regular, nonzero results, not range exits.
     r = 2.0**200
-    z = complex(r) if family in {"J", "Y"} else complex(0, r)
+    z = complex(r) if family in ORDINARY_FAMILIES else complex(0, r)
     for nu in (
         4096.5,
         -4096.5,
@@ -36,8 +36,8 @@ def large_order_cases(family):
 
 
 def turning_angle_cases(family):
-    # J/Y turn near the real axis; rotate to the imaginary axis for I/K.
-    z = 256 + 64j if family in {"J", "Y"} else 64 + 256j
+    # Ordinary families turn near the real axis; rotate to the imaginary axis for I/K.
+    z = 256 + 64j if family in ORDINARY_FAMILIES else 64 + 256j
     yield Case(256.3, 0, z, "off-axis turning angle")
     yield Case(-256.3, 0, z, "negative off-axis turning angle")
     yield Case(1153.3, 0, 600 + 140j, "conditioned angular fallback")
@@ -78,7 +78,7 @@ def seams_and_turning_cases(family):
 
     # Airy/Debye |W_tp| == 24 seam at nu = 512.25.
     for zr, zi in ((449.25, 0.5), (445.25, 0.5), (577.25, 0.5), (583.25, 0.5)):
-        z = complex(zr, zi) if family in {"J", "Y"} else complex(zi, zr)
+        z = complex(zr, zi) if family in ORDINARY_FAMILIES else complex(zi, zr)
         yield Case(512.25, 0, z, "airy-debye seam")
 
     # Turning points and arbitrary angles for moderate and large orders (positive & negative).
@@ -95,7 +95,7 @@ def seams_and_turning_cases(family):
             complex(-a, -0.0),
         )
         for z0 in pts:
-            if family in {"J", "Y"}:
+            if family in ORDINARY_FAMILIES:
                 z = z0
             elif not z0.imag and z0.real > 0.0:
                 z = complex(0.0, z0.real)
@@ -103,10 +103,12 @@ def seams_and_turning_cases(family):
                 z = complex(0.5 if not z0.imag else z0.imag, z0.real)
             yield Case(a, 0, z, f"turning point n={n}")
         if n in {28, 100}:
-            yield Case(-a, 0, pts[0] if family in {"J", "Y"} else 5.0 + 1j * a, f"neg tp -{n}")
+            yield Case(
+                -a, 0, pts[0] if family in ORDINARY_FAMILIES else 5.0 + 1j * a, f"neg tp -{n}"
+            )
 
     # Higher-order turning/oscillatory cases decidable in FLINT.
-    if family in {"J", "Y"}:
+    if family in ORDINARY_FAMILIES:
         a = 5000.25
         a13 = a ** (1.0 / 3.0)
         for x in (a, a - a13, a + a13):
@@ -132,6 +134,24 @@ def seams_and_turning_cases(family):
             (10**9 + 0.5, 2.0**100 + 0j),
             (float(2**52 + 1), 2.0**100 + 0j),
             (-float(2**52 + 1), 2.0**100 + 0j),
+        ),
+        "H1": (
+            (100.25, 5000.0 + 0j),
+            (1000.0, 1e6 + 0j),
+            (10**5 + 0.25, 1e7 + 0j),
+            (10**9 + 0.5, 2.0**100 + 0j),
+            (float(2**52 + 1), 2.0**100 + 0j),
+            (-float(2**52 + 1), 2.0**100 + 0j),
+            (100.25, 10.0 + 500.0j),
+        ),
+        "H2": (
+            (100.25, 5000.0 + 0j),
+            (1000.0, 1e6 + 0j),
+            (10**5 + 0.25, 1e7 + 0j),
+            (10**9 + 0.5, 2.0**100 + 0j),
+            (float(2**52 + 1), 2.0**100 + 0j),
+            (-float(2**52 + 1), 2.0**100 + 0j),
+            (100.25, 10.0 - 500.0j),
         ),
         "K": (
             (100.0, 200.0 + 200j),
@@ -159,6 +179,16 @@ def range_boundary_cases(family):
         yield Case(-1.0, 0, complex(tiny), "complete nonzero underflow J_-1")
     elif family == "Y":
         yield Case(5000.0, 0, complex(1e-300), "overflow Y_5000")
+    elif family == "H1":
+        yield Case(0.5, 0, complex(0.375, 730.0), "decaying subnormal H1")
+        yield Case(0.5, 0, complex(0.375, 750.0), "decaying underflow H1")
+        yield Case(0.5, 0, complex(0.375, -730.0), "growing overflow H1")
+        yield Case(5000.0, 0, complex(1e-300), "pole overflow H1")
+    elif family == "H2":
+        yield Case(0.5, 0, complex(0.375, -730.0), "decaying subnormal H2")
+        yield Case(0.5, 0, complex(0.375, -750.0), "decaying underflow H2")
+        yield Case(0.5, 0, complex(0.375, 730.0), "growing overflow H2")
+        yield Case(5000.0, 0, complex(1e-300), "pole overflow H2")
 
 
 def stratified_six_regime_cases(family):
@@ -184,7 +214,7 @@ def stratified_six_regime_cases(family):
         ang = rng.uniform(-math.pi, math.pi)
         if i % 4 == 0:
             z = complex(-r, lip * 0.0)
-        elif family in {"J", "Y"}:
+        elif family in ORDINARY_FAMILIES:
             z = complex(rng.choice((-1.0, 1.0)) * r, rng.uniform(-500.0, 500.0))
         else:
             z = complex(rng.uniform(-500.0, 500.0), rng.choice((-1.0, 1.0)) * r)
@@ -195,7 +225,7 @@ def stratified_six_regime_cases(family):
         alpha = n + nu_f
         r = rng.uniform(2.05 * alpha, 10.0 * alpha)
         ang = rng.uniform(-math.pi, math.pi)
-        if family in {"J", "Y"}:
+        if family in ORDINARY_FAMILIES:
             z = complex(
                 rng.choice((-1.0, 1.0)) * max(abs(r * math.cos(ang)), 2.05 * alpha),
                 rng.uniform(-400.0, 400.0),
@@ -210,7 +240,7 @@ def stratified_six_regime_cases(family):
         dtp = rng.uniform(-3.0, 3.0) * (alpha ** (1.0 / 3.0))
         tr = rng.uniform(0.0, 3.0) * rng.choice((-1.0, 1.0))
         mag = (alpha + dtp) * rng.choice((-1.0, 1.0))
-        z = complex(mag, tr) if family in {"J", "Y"} else complex(tr, mag)
+        z = complex(mag, tr) if family in ORDINARY_FAMILIES else complex(tr, mag)
         yield Case(-alpha if i % 5 == 0 else alpha, 0, z, "stratified R5Bi")
 
         # Region 5B-ii: |W_tp| >= 24 inside r <= 2 * alpha
@@ -218,7 +248,7 @@ def stratified_six_regime_cases(family):
         alpha = n + nu_f
         zx = alpha * rng.uniform(0.4, 1.5) * rng.choice((-1.0, 1.0))
         zy = alpha * rng.uniform(0.3, 1.0) * rng.choice((-1.0, 1.0))
-        z = complex(zx, zy) if family in {"J", "Y"} else complex(zy, zx)
+        z = complex(zx, zy) if family in ORDINARY_FAMILIES else complex(zy, zx)
         yield Case(alpha, 0, z, "stratified R5Bii")
 
 
@@ -250,7 +280,7 @@ EXPLICIT_CORPORA = (
     ids=[name for _, name, _ in EXPLICIT_CORPORA],
 )
 def test_cpu_explicit_full_range_gate(api, family, corpus, require_finite):
-    scalar = getattr(api, f"{family.lower()}v")
+    scalar = getattr(api, FAMILY_NAMES[family])
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -279,8 +309,8 @@ def test_cuda_explicit_full_range_gate(cuda_batch, family, corpus, require_finit
 @pytest.mark.parametrize("family", FAMILIES)
 def test_long_sequence_beyond_former_cap(api, gpu, family):
     nu, length = 0.3, 5000
-    z = 5000.0 + 0j if family in {"J", "Y"} else 5000.0j
-    seq_fn = getattr(api, f"{family.lower()}v_all")
+    z = 5000.0 + 0j if family in ORDINARY_FAMILIES else 5000.0j
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
 
     @njit(fastmath=False)
     def run(nu_in, z_in, n_end):
@@ -333,8 +363,18 @@ def test_cuda_extreme_range_and_underflow_contracts(api, cuda_batch, family):
             (max_ord, complex(100.0), NUMERICAL_FAILURE),
         ),
         "J": ((1.0, complex(tiny), NUMERICAL_FAILURE),),
+        "H1": (
+            (5000.0, complex(1e-300), RANGE_ERROR),
+            (0.5, complex(0.375, -730.0), RANGE_ERROR),
+            (0.5, complex(0.375, 750.0), NUMERICAL_FAILURE),
+        ),
+        "H2": (
+            (5000.0, complex(1e-300), RANGE_ERROR),
+            (0.5, complex(0.375, 730.0), RANGE_ERROR),
+            (0.5, complex(0.375, -750.0), NUMERICAL_FAILURE),
+        ),
     }
-    fn = getattr(api, f"{family.lower()}v")
+    fn = getattr(api, FAMILY_NAMES[family])
     for nu, z, expected_status in per_family[family]:
         cpu_val, cpu_st = fn(nu, z, return_status=True)
         reject(cpu_val, cpu_st, f"CPU {family} nu={nu} z={z}", expected=(expected_status,))
@@ -360,6 +400,14 @@ def test_large_order_turning_wronskians(api, gpu):
         w = ja * yb - jb * ya
         exp = -2.0 / (math.pi * z_jy)
         assert abs(w - exp) <= 1e-13 * abs(exp)
+        h1a, sh1 = api.hankel1(nu, z_jy, return_status=True)
+        h1b, sh2 = api.hankel1(nu + 1.0, z_jy, return_status=True)
+        h2a, sh3 = api.hankel2(nu, z_jy, return_status=True)
+        h2b, sh4 = api.hankel2(nu + 1.0, z_jy, return_status=True)
+        assert (sh1, sh2, sh3, sh4) == (OK, OK, OK, OK)
+        wh = h1a * h2b - h1b * h2a
+        exph = complex(0.0, 4.0) / (math.pi * z_jy)
+        assert abs(wh - exph) <= 1e-13 * abs(exph)
         if z_ik is not None:
             ia, s5 = api.iv(nu, z_ik, return_status=True)
             ib, s6 = api.iv(nu + 1.0, z_ik, return_status=True)
@@ -369,6 +417,14 @@ def test_large_order_turning_wronskians(api, gpu):
             wik = ia * kb + ib * ka
             eik = 1.0 / z_ik
             assert abs(wik - eik) <= 1e-13 * abs(eik)
+
+    for z_h in (10.0 + 500.0j, 10.0 - 500.0j):
+        h1_seq, s_h1 = api.hankel1_all(100.25, z_h, 2, return_status=True)
+        h2_seq, s_h2 = api.hankel2_all(100.25, z_h, 2, return_status=True)
+        assert s_h1 == OK and s_h2 == OK
+        wh = h1_seq[0] * h2_seq[1] - h1_seq[1] * h2_seq[0]
+        exph = complex(0.0, 4.0) / (math.pi * z_h)
+        assert abs(wh - exph) <= 1e-13 * abs(exph)
 
     # CUDA check with 2-column sequence launch
     cuda, cuda_array_cls = gpu
@@ -384,6 +440,15 @@ def test_large_order_turning_wronskians(api, gpu):
         w = jv[0] * yv[1] - jv[1] * yv[0]
         exp = -2.0 / (math.pi * z_jy)
         assert abs(w - exp) <= 1e-13 * abs(exp)
+        out_h1, st_h1 = api.hankel1_all(nu_d, z_d, 2, return_status=True)
+        assert st_h1.to_host()[0] == OK
+        out_h2, st_h2 = api.hankel2_all(nu_d, z_d, 2, return_status=True)
+        assert st_h2.to_host()[0] == OK
+        h1v = out_h1.to_host()[0]
+        h2v = out_h2.to_host()[0]
+        wh = h1v[0] * h2v[1] - h1v[1] * h2v[0]
+        exph = complex(0.0, 4.0) / (math.pi * z_jy)
+        assert abs(wh - exph) <= 1e-13 * abs(exph)
         if z_ik is not None:
             zik_d = cuda_array_cls(cuda.to_device(np.array([z_ik], dtype=np.complex128)))
             out_i, st_i = api.iv_all(nu_d, zik_d, 2, return_status=True)
@@ -396,19 +461,31 @@ def test_large_order_turning_wronskians(api, gpu):
             eik = 1.0 / z_ik
             assert abs(wik - eik) <= 1e-13 * abs(eik)
 
+    for z_h in (10.0 + 500.0j, 10.0 - 500.0j):
+        nu_d = cuda_array_cls(cuda.to_device(np.array([100.25], dtype=np.float64)))
+        z_d = cuda_array_cls(cuda.to_device(np.array([z_h], dtype=np.complex128)))
+        out_h1, st_h1 = api.hankel1_all(nu_d, z_d, 2, return_status=True)
+        out_h2, st_h2 = api.hankel2_all(nu_d, z_d, 2, return_status=True)
+        assert st_h1.to_host()[0] == OK and st_h2.to_host()[0] == OK
+        h1v = out_h1.to_host()[0]
+        h2v = out_h2.to_host()[0]
+        wh = h1v[0] * h2v[1] - h1v[1] * h2v[0]
+        exph = complex(0.0, 4.0) / (math.pi * z_h)
+        assert abs(wh - exph) <= 1e-13 * abs(exph)
+
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_extreme_turning_and_single_row_sequences(api, gpu, family):
-    seq_fn = getattr(api, f"{family.lower()}v_all")
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
     cuda, cuda_array_cls = gpu
 
     specs = (
-        (0.0, 32, 20.0 + 0.0j if family in {"J", "Y"} else 20.0j, tuple(range(32))),
+        (0.0, 32, 20.0 + 0.0j if family in ORDINARY_FAMILIES else 20.0j, tuple(range(32))),
         (0.0, 32, 14.0 - 14.0j, tuple(range(32))),
         (
             0.25,
             128,
-            100.0 + 0.0j if family in {"J", "Y"} else 100.0j,
+            100.0 + 0.0j if family in ORDINARY_FAMILIES else 100.0j,
             (0, 1, 27, 28, 31, 63, 64, 95, 99, 100, 101, 127),
         ),
         (
@@ -420,7 +497,7 @@ def test_extreme_turning_and_single_row_sequences(api, gpu, family):
         (
             0.0,
             4096,
-            4096.0 + 0.0j if family in {"J", "Y"} else 4096.0j,
+            4096.0 + 0.0j if family in ORDINARY_FAMILIES else 4096.0j,
             (0, 1, 27, 28, 31, 63, 64, 255, 256, 1024, 2795, 2859, 3120, 4095),
         ),
     )
@@ -477,8 +554,10 @@ def test_extreme_turning_and_single_row_sequences(api, gpu, family):
             assert np.isnan(gpu_vals.real).all() and np.isnan(gpu_vals.imag).all()
 
 
-def test_near_half_integer_small_z_gate(api, gpu):
+@pytest.mark.parametrize("family", ["Y", "H1", "H2"])
+def test_near_half_integer_small_z_gate(api, gpu, family):
     cuda, cuda_array_cls = gpu
+    fn = getattr(api, FAMILY_NAMES[family])
     near_orders = (
         -0.5 - 1e-15,
         -0.5 + 1e-15,
@@ -497,13 +576,13 @@ def test_near_half_integer_small_z_gate(api, gpu):
         Case(nu, 0, z, "near half-int small z")
         for nu in near_orders
         for z in small_zs
-        if output_kind("Y", nu, 0, z) != "undecided"
+        if output_kind(family, nu, 0, z) != "undecided"
     )
-    cpu_rows = ((c, *api.yv(c.nu, c.z, return_status=True)) for c in cases)
-    score("CPU near half-integer small z", "Y", cpu_rows, full_range=True)
+    cpu_rows = ((c, *fn(c.nu, c.z, return_status=True)) for c in cases)
+    score("CPU near half-integer small z", family, cpu_rows, full_range=True)
 
     dnu = cuda_array_cls(cuda.to_device(np.array([c.nu for c in cases], dtype=np.float64)))
     dz = cuda_array_cls(cuda.to_device(np.array([c.z for c in cases], dtype=np.complex128)))
-    gpu_vals, gpu_st = api.yv(dnu, dz, return_status=True)
+    gpu_vals, gpu_st = fn(dnu, dz, return_status=True)
     gpu_rows = zip(cases, gpu_vals.to_host(), gpu_st.to_host(), strict=True)
-    score("CUDA-MLIR near half-integer small z", "Y", gpu_rows, full_range=True)
+    score("CUDA-MLIR near half-integer small z", family, gpu_rows, full_range=True)

@@ -19,8 +19,8 @@ from a separate seed per family on both backends.
 
 Both CPU (`numba.njit`, NumPy, and CPU Array-API arrays) and CUDA GPU arrays
 (PyTorch CUDA, CuPy, or any CUDA Array-API array) execute through the exact
-same `{j,y,i,k}v(nu, z)` and `{j,y,i,k}v_all(nu, z, n_end)` entrypoints
-over real orders $|\nu| < 2^{53}$ and all finite binary64 $z$.
+same `{j,y,i,k}v(nu, z)`, `hankel{1,2}(nu, z)`, `{j,y,i,k,h1,h2}vp(nu, z)`, and
+`*_all` entrypoints over real orders $|\nu| < 2^{53}$ and all finite binary64 $z$.
 
 The tests use exact dyadic order and argument inputs and outward FLINT bounds
 for the error and the derivative-aware budget in `docs/algorithm.md` §4. An
@@ -37,6 +37,6 @@ uv run pytest tests/full_range_gate.py
 This file is not collected by the default CI sweep. It tests FLINT-certified
 outputs, sequence recurrence parity, negative orders, region seams, turning points,
 extreme range and underflow boundaries, a 6-regime stratified sweep, 5000-column
-sequences across all four families, and high-order turning-point Wronskians across
+sequences across all six families, and high-order turning-point Wronskians across
 both CPU Numba and CUDA-MLIR. Use `NUMBA_BESSEL_REQUIRE_GPU=1` with the driver
 libraries available to require a real CUDA device run.

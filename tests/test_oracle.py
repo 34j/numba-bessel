@@ -15,7 +15,7 @@ def test_split_order_is_exact():
         assert oracle.exact(alpha).man_exp() == ((8 << 1074) + 1, -1074)
 
 
-@pytest.mark.parametrize("family", ["J", "Y", "I", "K"])
+@pytest.mark.parametrize("family", ["J", "Y", "I", "K", "H1", "H2"])
 def test_half_order_anchors(family):
     with ctx.workprec(256):
         for x, y, lip in ((1, 1, 0), (-1, 1, 0), (-1, -1, 0), (-1, 0, 1), (-1, 0, -1)):
@@ -31,6 +31,8 @@ def test_half_order_anchors(family):
                     "J": (z.sin(), z.cos()),
                     "Y": (-z.cos(), z.sin()),
                     "I": (z.sinh(), z.cosh()),
+                    "H1": (acb(0, -1) * (acb(0, 1) * z).exp(), (acb(0, 1) * z).exp()),
+                    "H2": (acb(0, 1) * (acb(0, -1) * z).exp(), (acb(0, -1) * z).exp()),
                 }[family]
             f, zdf = oracle.reference(
                 family, oracle.dyadic(0.5), oracle.dyadic(x), oracle.dyadic(y), lip, 256
@@ -58,7 +60,7 @@ def test_root_brackets(family, n, root):
                 assert a * b < 0
 
 
-@pytest.mark.parametrize("family", ["J", "Y", "I", "K"])
+@pytest.mark.parametrize("family", ["J", "Y", "I", "K", "H1", "H2"])
 def test_oracle_detects_wrong_lip(family):
     for case in lip_cases(family):
         x, y = (oracle.dyadic(c) for c in (case.z.real, case.z.imag))
@@ -92,6 +94,15 @@ def test_negative_order_and_origin_oracle():
     assert oracle.output_kind("I", -2.0, 2, 0j) == "finite"
     assert oracle.output_kind("J", -1.5, 0, 0j) == "pole"
     assert oracle.output_kind("I", -0.3, 0, 0j) == "pole"
+    assert oracle.output_kind("H1", 0.0, 0, 0j) == "pole"
+    assert oracle.output_kind("H2", -2.0, 0, 0j) == "pole"
+    assert oracle.output_kind("H1", 0.0, 0, complex(-1.5, 0.0)) == "finite"
+    assert oracle.output_kind("H1", 0.0, 0, complex(-1.5, -0.0)) == "finite"
+    with ctx.workprec(256):
+        x = oracle.dyadic(-1.5)
+        f_pos, _ = oracle.reference("H1", oracle.dyadic(0.0), x, oracle.dyadic(0.0), 1, 256)
+        f_neg, _ = oracle.reference("H1", oracle.dyadic(0.0), x, oracle.dyadic(0.0), -1, 256)
+        assert not f_pos.overlaps(f_neg.conjugate())
     assert oracle.compare("I", -2.0, 2, 0j, 1 + 0j, full_range=True)[0] == "pass"
     assert oracle.compare("J", -2.0, 0, 0j, 0j, full_range=True)[0] == "pass"
 

@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-J, Y, I, K = 0, 1, 2, 3  # noqa: E741 (Bessel family I)
+J, Y, I, K, H1, H2 = 0, 1, 2, 3, 4, 5  # noqa: E741 (Bessel family I)
 OK, OUT_OF_DOMAIN, NUMERICAL_FAILURE, RANGE_ERROR, SINGULAR = range(5)
 _MAX_LENGTH = np.iinfo(np.intp).max // np.dtype(np.complex128).itemsize
 _CUDA_THREADS = 64

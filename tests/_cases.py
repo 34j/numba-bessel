@@ -5,7 +5,16 @@ from dataclasses import dataclass
 
 TINY = math.ulp(0.0)
 LAST_ORDER = math.nextafter(1.0, 0.0)
-FAMILIES = ("J", "Y", "I", "K")
+FAMILIES = ("J", "Y", "I", "K", "H1", "H2")
+ORDINARY_FAMILIES = frozenset({"J", "Y", "H1", "H2"})
+FAMILY_NAMES = {
+    "J": "jv",
+    "Y": "yv",
+    "I": "iv",
+    "K": "kv",
+    "H1": "hankel1",
+    "H2": "hankel2",
+}
 # Nearest binary64 approximations, bracketed independently in test_oracle.py.
 ROOTS = (
     ("J", 0, 2.404825557695773),
@@ -132,6 +141,8 @@ def full_range_cases(family):
     for r in (700, 706, 710, 713, 714, 742, 750):
         yield Case(0.3, 0, complex(r), "real exponential boundary")
         yield Case(0.5, 0, complex(0.375, -r), "imaginary exponential boundary")
+        if family in {"H1", "H2"}:
+            yield Case(0.5, 0, complex(0.375, r), "imaginary exponential boundary")
     for n in (64, 65, 128, 153, 154):
         yield Case(float(n) + 0.25, 0, 1 + 0.5j, "large order / small fixed argument")
     for n in (32, 128, 512, 1024):
@@ -146,7 +157,7 @@ def full_range_cases(family):
             yield Case(0.5, 0, complex(0, r), "huge imaginary argument")
         else:
             yield Case(0.5, 0, complex(r), "huge real argument")
-        if family in {"J", "Y"}:
+        if family in ORDINARY_FAMILIES:
             for y in (0.0, -0.0):
                 yield Case(0.5, 0, complex(-r, y), "huge cut argument")
     maximum = sys.float_info.max
@@ -155,6 +166,8 @@ def full_range_cases(family):
         "Y": complex(-maximum, -TINY),
         "I": complex(-TINY, maximum),
         "K": complex(TINY, maximum),
+        "H1": complex(maximum, TINY),
+        "H2": complex(-maximum, -TINY),
     }
     yield Case(0.5, 0, mixed[family], "huge and subnormal coordinates")
     yield Case(0.5, 0, 1e100 + 1e100j, "huge complex argument")
@@ -212,7 +225,7 @@ def negative_order_cases(family):
         for z in points:
             yield Case(nu, 0, z, "negative order")
     # Negative order at turning point
-    z_tp = 500.25 + 2.0j if family in {"J", "Y"} else 2.0 + 500.25j
+    z_tp = 500.25 + 2.0j if family in ORDINARY_FAMILIES else 2.0 + 500.25j
     yield Case(-500.25, 0, z_tp, "negative turning point")
 
 
@@ -253,7 +266,7 @@ def rejected_cases():
 def lip_cases(family):
     # At integer order Y/K have a large jump and J/I do not; at half order
     # J/I have a large jump. All selected sign checks are far from zero.
-    nu = 0.5 if family in {"J", "I"} else 0.0
+    nu = 0.5 if family in {"J", "I", "H1", "H2"} else 0.0
     for n in (0, 1):
         for y in (0.0, -0.0, TINY, -TINY):
             yield Case(nu + n, 0, complex(-1.5, y), "distinct lips")

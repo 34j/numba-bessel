@@ -39,6 +39,8 @@ from ._constants import (
     _U_OFFSETS,
     _ZERO,
     _ZETA,
+    H1,
+    H2,
     NUMERICAL_FAILURE,
     OK,
     OUT_OF_DOMAIN,
@@ -515,6 +517,16 @@ def _build(compile_fn, *, cuda_libdevice=None):
 
     @compile_fn
     def continue_value(kind, iv, kv, mu, j, left, lip, turn, neg):
+        if kind == H1 or kind == H2:
+            sigma = 1 if kind == H1 else -1
+            ph = phase(mu, j, -sigma)
+            k_fac = complex(0.0, (-2.0 / math.pi) * float(sigma))
+            if lip == sigma:
+                return (k_fac * (ph.conjugate() if neg else ph)) * kv
+            if not neg:
+                return (2.0 * ph) * iv + (k_fac * ph.conjugate()) * kv
+            ph_pos = ph.conjugate()
+            return (2.0 * ph_pos) * iv + (k_fac * full_phase(mu, j, sigma) * ph_pos) * kv
         p = full_phase(mu, j, lip) if left else 1.0 + 0.0j
         if not neg:
             if kind == J or kind == Y:
@@ -592,7 +604,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
         return comb, skh_n, skl_n, mag < 1e-3 * ref
 
     @compile_fn
-    def finalize_scaled(val, sh, sl, x_orig, y_orig):
+    def finalize_scaled(kind, val, sh, sl, x_orig, y_orig):
         if not (math.isfinite(val.real) and math.isfinite(val.imag)):
             return _NAN, NUMERICAL_FAILURE
         val_n, sh_n, sl_n = norm_scale(val, sh, sl)
@@ -612,7 +624,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
             return _NAN, RANGE_ERROR
         if re_out == 0.0 and im_out == 0.0:
             return _NAN, NUMERICAL_FAILURE
-        if x_orig > 0.0 and y_orig == 0.0:
+        if kind < H1 and x_orig > 0.0 and y_orig == 0.0:
             im_out = 0.0
         return complex(re_out, im_out), OK
 
@@ -1177,7 +1189,11 @@ def _build(compile_fn, *, cuda_libdevice=None):
         return ih, sih, sil, kh, skh, skl, kh1, has_k1, OK
 
     @compile_fn
-    def need_ik(kind, mu, left, neg):
+    def need_ik(kind, mu, left, lip, neg):
+        if kind == H1:
+            return lip != 1, True
+        if kind == H2:
+            return lip != -1, True
         want_i = (kind != K) or left
         want_k = (
             (kind == K)
@@ -1188,7 +1204,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
 
     @compile_fn
     def eval_order(kind, mu, j, neg, w, rw, rho, wq, conj_w, left, lip, turn, x, y):
-        want_i, want_k = need_ik(kind, mu, left, neg)
+        want_i, want_k = need_ik(kind, mu, left, lip, neg)
         # Preserve exact half-ulp axis tie at integer order ±1 and subnormal input.
         if (
             want_i
@@ -1220,7 +1236,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
         val_s, sh_s, sl_s, _ = continue_value_scaled(
             kind, ih, sih, sil, kh, skh, skl, mu, int(j % 4), left, lip, turn, neg
         )
-        return finalize_scaled(val_s, sh_s, sl_s, x, y)
+        return finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
 
     @compile_fn
     def eval_one(kind, nu, z):
@@ -1228,7 +1244,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
         x, y = np.float64(z.real), np.float64(z.imag)
         r = max(abs(x), abs(y))
         if (
-            (kind != J and kind != Y and kind != I and kind != K)
+            (kind < J or kind > H2)
             or not (abs(nu) < _ORDER_LIMIT)
             or not math.isfinite(x)
             or not math.isfinite(y)
@@ -1238,17 +1254,24 @@ def _build(compile_fn, *, cuda_libdevice=None):
         mu = nu - float(m)
         neg = m < 0 or (m == 0 and mu < 0.0)
         if r == 0.0:
-            if kind == K or kind == Y or (neg and mu != 0.0):
+            if kind == K or kind == Y or kind == H1 or kind == H2 or (neg and mu != 0.0):
                 return _NAN, SINGULAR
             return complex(1.0 if m == 0 and mu == 0.0 else 0.0, 0.0), OK
         j = -m if neg else m
         mu_eff = -mu if neg else mu
         left = x < 0.0
         lip = -1 if math.copysign(1.0, y) < 0.0 else 1
+        is_hankel = kind == H1 or kind == H2
+        if not left and y == 0.0 and is_hankel:
+            lip = 1 if kind == H1 else -1
         qx, qy = (-x, -y) if left else (x, y)
-        ordinary = kind == J or kind == Y
-        turn = -1 if math.copysign(1.0, qy) < 0.0 else 1
-        w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
+        ordinary = kind == J or kind == Y or is_hankel
+        turn = (
+            lip
+            if (not left and y == 0.0 and is_hankel)
+            else (-1 if math.copysign(1.0, qy) < 0.0 else 1)
+        )
+        w = complex(abs(qy), -turn * qx) if ordinary else complex(qx, qy)
         rw = max(w.real, abs(w.imag))
         rho = math.hypot(w.real, w.imag) if rw < 2.0**500 else rw
         return eval_order(
@@ -1337,7 +1360,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
         buf_sh,
         buf_sl,
     ):
-        want_i, want_k = need_ik(kind, mu, left, neg)
+        want_i, want_k = need_ik(kind, mu, left, lip, neg)
         inv = 1.0 / w
         mode = (
             0
@@ -1532,7 +1555,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     turn,
                     neg,
                 )
-                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
                     return fail(out, row, st_f)
                 out[row, col_start + col_step * t] = val
@@ -1561,7 +1584,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                         turn,
                         neg,
                     )
-                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                    val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                     if st_f != OK:
                         return fail(out, row, st_f)
                     out[row, col_start + col_step * t] = val
@@ -1603,7 +1626,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                         turn,
                         neg,
                     )
-                    val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                    val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                     if st_f != OK:
                         return fail(out, row, st_f)
                     out[row, col_start + col_step * t_cur] = val
@@ -1685,7 +1708,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     turn,
                     neg,
                 )
-                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
                     return fail(out, row, st_f)
                 out[row, col_start + col_step * t_cur] = val
@@ -1725,7 +1748,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                 if cancelled:
                     cancel_retry = True
                     break
-                val, st_f = finalize_scaled(val_s, sh_s, sl_s, x, y)
+                val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
                     return fail(out, row, st_f)
                 out[row, col_start + col_step * t_cur] = val
@@ -1754,7 +1777,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
         n_out = out.shape[1]
         r = max(abs(x), abs(y))
         if (
-            (kind != J and kind != Y and kind != I and kind != K)
+            (kind < J or kind > H2)
             or not (abs(nu) < _ORDER_LIMIT)
             or not math.isfinite(x)
             or not math.isfinite(y)
@@ -1768,7 +1791,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
             return fail(out, row, OUT_OF_DOMAIN)
         if r == 0.0:
             neg0 = m0 < 0 or (m0 == 0 and mu0 < 0.0)
-            if kind == K or kind == Y or (neg0 and mu0 != 0.0):
+            if kind == K or kind == Y or kind == H1 or kind == H2 or (neg0 and mu0 != 0.0):
                 return fail(out, row, SINGULAR)
             for col in range(n_out):
                 out[row, col] = complex(1.0 if mu0 == 0.0 and m0 + col == 0 else 0.0, 0.0)
@@ -1776,10 +1799,17 @@ def _build(compile_fn, *, cuda_libdevice=None):
 
         left = x < 0.0
         lip = -1 if math.copysign(1.0, y) < 0.0 else 1
+        is_hankel = kind == H1 or kind == H2
+        if not left and y == 0.0 and is_hankel:
+            lip = 1 if kind == H1 else -1
         qx, qy = (-x, -y) if left else (x, y)
-        ordinary = kind == J or kind == Y
-        turn = -1 if math.copysign(1.0, qy) < 0.0 else 1
-        w = complex(turn * qy, -turn * qx) if ordinary else complex(qx, qy)
+        ordinary = kind == J or kind == Y or is_hankel
+        turn = (
+            lip
+            if (not left and y == 0.0 and is_hankel)
+            else (-1 if math.copysign(1.0, qy) < 0.0 else 1)
+        )
+        w = complex(abs(qy), -turn * qx) if ordinary else complex(qx, qy)
         rw = max(w.real, abs(w.imag))
         rho = math.hypot(w.real, w.imag) if rw < 2.0**500 else rw
         conj_w = w.imag < 0.0

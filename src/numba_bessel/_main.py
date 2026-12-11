@@ -12,6 +12,8 @@ from ._constants import (
     _MAX_LENGTH,
     _NAN,
     _TILE,
+    H1,
+    H2,
     NUMERICAL_FAILURE,
     OK,
     OUT_OF_DOMAIN,
@@ -85,7 +87,7 @@ def _get_cuda_deriv() -> tuple[Any, Any, Any]:
         else:
             val = ha - hb
         vr, vi = val.real, val.imag
-        if zx > 0.0 and zy == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
+        if kind < H1 and zx > 0.0 and zy == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
             vi = 0.0
         if not (math.isfinite(vr) and math.isfinite(vi)):
             return _NAN, False
@@ -469,7 +471,7 @@ def _register_family_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> N
         return impl_value
 
 
-def _make_family(kind: int, symbol: str) -> tuple[Any, Any]:
+def _make_family(kind: int, symbol: str, name: str | None = None) -> tuple[Any, Any]:
     def scalar(nu: Any, z: Any, *, return_status: bool = False) -> Any:
         return _evaluate(
             kind,
@@ -491,11 +493,12 @@ def _make_family(kind: int, symbol: str) -> tuple[Any, Any]:
             return_status=return_status,
         )
 
-    scalar.__name__ = f"{symbol.lower()}v"
+    base_name = f"{symbol.lower()}v" if name is None else name
+    scalar.__name__ = base_name
     scalar.__qualname__ = scalar.__name__
     scalar.__doc__ = f"Evaluate complex Bessel function {symbol}_nu(z) on CPU or CUDA."
 
-    sequence.__name__ = f"{symbol.lower()}v_all"
+    sequence.__name__ = f"{base_name}_all"
     sequence.__qualname__ = sequence.__name__
     sequence.__doc__ = (
         f"Evaluate complex Bessel sequence {symbol}_(nu + k)(z) for k < n_end on CPU or CUDA.\n\n"
@@ -510,6 +513,8 @@ jv, jv_all = _make_family(J, "J")
 yv, yv_all = _make_family(Y, "Y")
 iv, iv_all = _make_family(I, "I")
 kv, kv_all = _make_family(K, "K")
+hankel1, hankel1_all = _make_family(H1, "H^(1)", "hankel1")
+hankel2, hankel2_all = _make_family(H2, "H^(2)", "hankel2")
 
 
 @njit(fastmath=False)
@@ -522,7 +527,7 @@ def _combine_deriv1_val(kind, a, b, x, y):
         val = -ha - hb
     else:
         val = ha - hb
-    if x > 0.0 and y == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
+    if kind < H1 and x > 0.0 and y == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
         val = complex(val.real, 0.0)
     if not (math.isfinite(val.real) and math.isfinite(val.imag)):
         return _NAN, RANGE_ERROR
@@ -1007,3 +1012,5 @@ jvp, jvp_all = _make_deriv_family(J, "j", "J")
 yvp, yvp_all = _make_deriv_family(Y, "y", "Y")
 ivp, ivp_all = _make_deriv_family(I, "i", "I")
 kvp, kvp_all = _make_deriv_family(K, "k", "K")
+h1vp, h1vp_all = _make_deriv_family(H1, "h1", "H^(1)")
+h2vp, h2vp_all = _make_deriv_family(H2, "h2", "H^(2)")

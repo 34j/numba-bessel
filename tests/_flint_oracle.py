@@ -26,6 +26,23 @@ def initial_precision(*rationals):
 
 
 def value(family, order, z, lip=0):
+    if family in {"H1", "H2"}:
+        sigma = 1 if family == "H1" else -1
+        use_k = (sigma == 1 and (z.imag > 0 or (z.imag == 0 and (z.real > 0 or lip == 1)))) or (
+            sigma == -1 and (z.imag < 0 or (z.imag == 0 and (z.real > 0 or lip == -1)))
+        )
+        if use_k:
+            w = acb(0, -sigma) * z
+            ph = acb(-sigma * order / 2).exp_pi_i()
+            return (acb(0, -2 * sigma) / arb.pi()) * ph * w.bessel_k(order)
+        if not lip:
+            return z.bessel_j(order) + acb(0, sigma) * z.bessel_y(order)
+        r = -z
+        phase = acb(lip * order).exp_pi_i()
+        jv = phase * r.bessel_j(order)
+        si = acb(0, lip)
+        yv = phase.conjugate() * r.bessel_y(order) + 2 * si * order.cos_pi() * r.bessel_j(order)
+        return jv + acb(0, sigma) * yv
     evaluate = f"bessel_{family.lower()}"
     if not lip:
         return getattr(z, evaluate)(order)
@@ -67,23 +84,19 @@ def split_inputs(nu, n, z):
 
 
 @lru_cache(maxsize=4096)
-def output_kind(family, nu, n, z):
-    """Certify overflow, nonzero output or rounding to zero componentwise.
-
-    For an exact negative-axis input this classification is lip-independent
-    (the two values are conjugates), including under the complex cache key.
-    """
+def _output_kind_cached(family, nu, n, z, lip):
     if z == 0:
         alpha = n + dyadic(nu)
-        if family in {"Y", "K"}:
+        if family in {"Y", "K", "H1", "H2"}:
             return "pole"
         if alpha < 0:
             return "zero" if alpha.q == 1 else "pole"
         return "zero" if alpha != 0 else "finite"
-    alpha, x, y, lip = split_inputs(nu, n, z)
+    alpha, x, y, lip_z = split_inputs(nu, n, z)
+    assert lip_z == lip
     precision = initial_precision(alpha - 1, alpha, alpha + 1, x, y)
     while True:
-        f, _ = reference(family, alpha, x, y, lip, precision)
+        f, _ = reference(family, alpha, x, y, lip_z, precision)
         with ctx.workprec(precision):
             # Midpoint between max_float and the hypothetical next value 2**1024.
             overflow = (arb(2) ** 54 - 1) * arb(2) ** 970
@@ -101,6 +114,16 @@ def output_kind(family, nu, n, z):
         if precision == MAX_PREC:
             return "undecided"
         precision = min(2 * precision, MAX_PREC)
+
+
+def output_kind(family, nu, n, z):
+    """Certify overflow, nonzero output or rounding to zero componentwise.
+
+    Include the cut lip in the cache key because Hankel values across ±0.0
+    are not complex conjugates.
+    """
+    lip = int(math.copysign(1, z.imag)) if z.real < 0 and z.imag == 0 else 0
+    return _output_kind_cached(family, nu, n, z, lip)
 
 
 def compare(family, nu, n, z, computed, *, full_range=False):

@@ -10,7 +10,7 @@ import pytest
 from numba import njit
 
 import numba_bessel
-from tests._flint_oracle import dyadic, exact
+from tests._flint_oracle import dyadic, exact, value
 from tests.test_main import _CpuArray, _make_cuda_array_type, unavailable
 
 DERIV_SPECS = (
@@ -18,6 +18,8 @@ DERIV_SPECS = (
     ("yvp", "yv", "Y"),
     ("ivp", "iv", "I"),
     ("kvp", "kv", "K"),
+    ("h1vp", "hankel1", "H1"),
+    ("h2vp", "hankel2", "H2"),
 )
 
 SAMPLE_ORDERS = (0.0, 0.25, -0.35, 1.0, -1.0, -2.5, 3.3, 12.0)
@@ -32,18 +34,18 @@ SAMPLE_ZS = (
 
 
 def _flint_deriv1(family: str, nu: float, z: complex) -> complex:
-    flint.ctx.prec = 256
-    z_f = flint.acb(exact(dyadic(z.real)), exact(dyadic(z.imag)))
-    method = f"bessel_{family.lower()}"
-    vm = getattr(z_f, method)(flint.acb(exact(dyadic(nu - 1.0))))
-    vp = getattr(z_f, method)(flint.acb(exact(dyadic(nu + 1.0))))
-    if family in {"J", "Y"}:
-        res = (vm - vp) / 2
-    elif family == "I":
-        res = (vm + vp) / 2
-    else:
-        res = -(vm + vp) / 2
-    return complex(res)
+    lip = int(math.copysign(1, z.imag)) if z.real < 0 and z.imag == 0 else 0
+    with flint.ctx.workprec(256):
+        z_f = flint.acb(exact(dyadic(z.real)), exact(dyadic(z.imag)))
+        vm = value(family, exact(dyadic(nu - 1.0)), z_f, lip)
+        vp = value(family, exact(dyadic(nu + 1.0)), z_f, lip)
+        if family in {"J", "Y", "H1", "H2"}:
+            res = (vm - vp) / 2
+        elif family == "I":
+            res = (vm + vp) / 2
+        else:
+            res = -(vm + vp) / 2
+        return complex(res)
 
 
 @pytest.fixture(scope="module")
@@ -88,7 +90,7 @@ def test_deriv_scalar_n0_n1_and_flint_parity(api, dname, vname, family):
             ref = _flint_deriv1(family, nu, z)
             rel = abs(val1 - ref) / max(abs(ref), 1e-300)
             assert rel < 1e-12, (dname, nu, z, val1, ref, rel)
-            if z.real > 0.0 and z.imag == 0:
+            if family not in {"H1", "H2"} and z.real > 0.0 and z.imag == 0:
                 assert val1.imag == 0 and math.copysign(1.0, val1.imag) > 0.0
 
         z_seq = 4.2 - 1.3j
@@ -105,7 +107,14 @@ def test_deriv_scalar_n0_n1_and_flint_parity(api, dname, vname, family):
 
 def test_deriv_scipy_parity(api):
     sp = pytest.importorskip("scipy.special")
-    sp_map = {"jvp": sp.jvp, "yvp": sp.yvp, "ivp": sp.ivp, "kvp": sp.kvp}
+    sp_map = {
+        "jvp": sp.jvp,
+        "yvp": sp.yvp,
+        "ivp": sp.ivp,
+        "kvp": sp.kvp,
+        "h1vp": sp.h1vp,
+        "h2vp": sp.h2vp,
+    }
     for dname, _, _ in DERIV_SPECS:
         dfn = getattr(api, dname)
         sp_fn = sp_map[dname]
@@ -135,15 +144,34 @@ def test_deriv_wronskians_and_branch_cut_lips(api):
             ex_ik = -1.0 / z
             assert abs(w_ik - ex_ik) / abs(ex_ik) < 1e-12
 
+        for z in (
+            0.7 + 0.4j,
+            -1.8 + 0.5j,
+            -1.8 - 0.5j,
+            15.0 + 3.0j,
+            1.0 + 500.0j,
+            1.0 - 500.0j,
+        ):
+            h1_v = api.hankel1(nu, z)
+            h2_v = api.hankel2(nu, z)
+            h1p_v = api.h1vp(nu, z)
+            h2p_v = api.h2vp(nu, z)
+            w_h = h1_v * h2p_v - h1p_v * h2_v
+            ex_h = complex(0.0, -4.0) / (math.pi * z)
+            scale_h = max(abs(ex_h), abs(h1_v * h2p_v), abs(h1p_v * h2_v))
+            assert abs(w_h - ex_h) / scale_h < 1e-12
+            if scale_h <= 1e3 * abs(ex_h):
+                assert abs(w_h - ex_h) / abs(ex_h) < 1e-12
+
     z_pos_lip = complex(-2.0, 0.0)
     z_neg_lip = complex(-2.0, -0.0)
-    for dname, vname, _ in DERIV_SPECS:
+    for dname, vname, fam in DERIV_SPECS:
         dfn = getattr(api, dname)
         vfn = getattr(api, vname)
         for nu in (0.3, -1.7):
             got_pos = dfn(nu, z_pos_lip)
             got_neg = dfn(nu, z_neg_lip)
-            if dname in {"jvp", "yvp"}:
+            if dname in {"jvp", "yvp", "h1vp", "h2vp"}:
                 ref_pos = 0.5 * (vfn(nu - 1.0, z_pos_lip) - vfn(nu + 1.0, z_pos_lip))
                 ref_neg = 0.5 * (vfn(nu - 1.0, z_neg_lip) - vfn(nu + 1.0, z_neg_lip))
             elif dname == "ivp":
@@ -153,7 +181,14 @@ def test_deriv_wronskians_and_branch_cut_lips(api):
                 ref_pos = -0.5 * (vfn(nu - 1.0, z_pos_lip) + vfn(nu + 1.0, z_pos_lip))
                 ref_neg = -0.5 * (vfn(nu - 1.0, z_neg_lip) + vfn(nu + 1.0, z_neg_lip))
             assert got_pos == ref_pos and got_neg == ref_neg
-            assert got_pos.imag * got_neg.imag < 0.0
+            if dname in {"h1vp", "h2vp"}:
+                assert got_pos != got_neg
+                f_pos = _flint_deriv1(fam, nu, z_pos_lip)
+                f_neg = _flint_deriv1(fam, nu, z_neg_lip)
+                assert abs(got_pos - f_pos) / abs(f_pos) < 1e-12
+                assert abs(got_neg - f_neg) / abs(f_neg) < 1e-12
+            else:
+                assert got_pos.imag * got_neg.imag < 0.0
 
 
 def test_deriv_tiny_z_underflowed_neighbor(api, gpu):
@@ -201,6 +236,8 @@ def test_deriv_origin_contracts_and_validation(api):
         (api.ivp, -0.5),
         (api.yvp, 0.0),
         (api.kvp, 1.0),
+        (api.h1vp, 0.0),
+        (api.h2vp, 1.0),
     ):
         val, st = bad_fn(nu, 0.0j, return_status=True)
         assert st == api.SINGULAR
@@ -212,6 +249,8 @@ def test_deriv_origin_contracts_and_validation(api):
 
     k0, k0_st = api.kvp_all(0.3, np.array([0.0 + 0.0j]), 0, return_status=True)
     assert k0.shape == (1, 0) and k0_st[0] == api.OK
+    h1_0, h1_0st = api.h1vp_all(0.3, np.array([0.0 + 0.0j]), 0, return_status=True)
+    assert h1_0.shape == (1, 0) and h1_0st[0] == api.OK
 
     bad_seq, bad_st = api.jvp_all(0.3, 1.0 + 0.0j, -1, return_status=True)
     assert bad_seq.shape == (0,) and bad_st == api.OUT_OF_DOMAIN
@@ -244,33 +283,47 @@ def test_deriv_njit_overloads(api):
     jvp_all = api.jvp_all
     kvp = api.kvp
     yvp_all = api.yvp_all
+    h1vp = api.h1vp
+    h2vp = api.h2vp
+    h1vp_all = api.h1vp_all
+    h2vp_all = api.h2vp_all
 
     @njit(fastmath=False)
     def run_scalar(nu, z, order):
         v_default = jvp(nu, z)
         v_status, st = kvp(nu, z, order, return_status=True)
-        return v_default, v_status, st
+        h1_v = h1vp(nu, z, order)
+        h2_v = h2vp(nu, z, order)
+        return v_default, v_status, st, h1_v, h2_v
 
     @njit(fastmath=False)
     def run_seq(nu, z, width, order):
         s1 = jvp_all(nu, z, width)
         s2, st = yvp_all(nu, z, width, order, return_status=True)
-        return s1, s2, st
+        sh1 = h1vp_all(nu, z, width, order)
+        sh2 = h2vp_all(nu, z, width, order)
+        return s1, s2, st, sh1, sh2
 
     z = 2.5 - 0.7j
-    vd, vs, st = run_scalar(0.25, z, 1)
+    vd, vs, st, vh1, vh2 = run_scalar(0.25, z, 1)
     assert st == api.OK
     assert vd == jvp(0.25, z)
     assert vs == kvp(0.25, z, 1)
+    assert vh1 == h1vp(0.25, z, 1)
+    assert vh2 == h2vp(0.25, z, 1)
 
-    vd0, vs0, st0 = run_scalar(0.25, z, 0)
+    vd0, vs0, st0, vh1_0, vh2_0 = run_scalar(0.25, z, 0)
     assert st0 == api.OK and vd0 == jvp(0.25, z)
     assert vs0 == kvp(0.25, z, 0)
+    assert vh1_0 == h1vp(0.25, z, 0)
+    assert vh2_0 == h2vp(0.25, z, 0)
 
-    s1, s2, s2_st = run_seq(-0.5, z, 6, 1)
+    s1, s2, s2_st, sh1, sh2 = run_seq(-0.5, z, 6, 1)
     assert s2_st == api.OK
     assert np.array_equal(s1, jvp_all(-0.5, z, 6))
     assert np.array_equal(s2, yvp_all(-0.5, z, 6))
+    assert np.array_equal(sh1, h1vp_all(-0.5, z, 6))
+    assert np.array_equal(sh2, h2vp_all(-0.5, z, 6))
 
     s_neg, s_neg_st = yvp_all(0.5, z, -1, 1, return_status=True)
     assert s_neg.shape == (0,) and s_neg_st == api.OUT_OF_DOMAIN
@@ -328,7 +381,8 @@ def test_deriv_cpu_and_cuda_array_api(api, gpu):
         )
         assert rel < 1e-12
         assert np.isnan(gpu_vals[~ok_mask]).all()
-        assert np.all(gpu_vals[:, 1].imag == 0)
+        if dname not in {"h1vp", "h2vp"}:
+            assert np.all(gpu_vals[:, 1].imag == 0)
 
         # Scalar nu + CUDA z + n=0 & n=1 sequence check
         z_vec = np.array([1.2 + 0.4j, -2.0 + 0.5j, 15.0 + 2.0j], dtype=np.complex128)
@@ -346,3 +400,40 @@ def test_deriv_cpu_and_cuda_array_api(api, gpu):
         cpu_s0 = dfna(nu, z_vec[:1], 6, n=0)
         rel_s0 = np.max(np.abs(cpu_s0 - gpu_s0.to_host()) / np.maximum(np.abs(cpu_s0), 1e-300))
         assert rel_s0 < 1e-12
+
+
+def test_hankel_deriv_decaying_half_plane(api, gpu):
+    cuda, cuda_array_cls = gpu
+    nus = np.array([0.0, 0.25, -2.5, 12.0], dtype=np.float64)
+    for fam, dname, z_dec in (("H1", "h1vp", 1.0 + 700.0j), ("H2", "h2vp", 1.0 - 700.0j)):
+        dfn = getattr(api, dname)
+        dfna = getattr(api, f"{dname}_all")
+        cpu_vals, cpu_st = dfn(nus, z_dec, return_status=True)
+        assert np.all(cpu_st == api.OK)
+        for nu, got in zip(nus, cpu_vals, strict=True):
+            ref = _flint_deriv1(fam, float(nu), z_dec)
+            assert abs(got - ref) / abs(ref) < 1e-12
+
+        gpu_vals_d, gpu_st_d = dfn(
+            cuda_array_cls(cuda.to_device(nus)),
+            cuda_array_cls(cuda.to_device(np.array([z_dec], dtype=np.complex128))),
+            return_status=True,
+        )
+        assert np.all(gpu_st_d.to_host() == api.OK)
+        gpu_vals = gpu_vals_d.to_host()
+        assert np.max(np.abs(cpu_vals - gpu_vals) / np.abs(cpu_vals)) < 1e-12
+
+        seq_c, st_c = dfna(-0.5, z_dec, 8, return_status=True)
+        assert st_c == api.OK
+        seq_g_d, st_g_d = dfna(
+            -0.5,
+            cuda_array_cls(cuda.to_device(np.array([z_dec], dtype=np.complex128))),
+            8,
+            return_status=True,
+        )
+        assert st_g_d.to_host()[0] == api.OK
+        seq_g = seq_g_d.to_host()[0]
+        assert np.max(np.abs(seq_c - seq_g) / np.abs(seq_c)) < 1e-12
+        for k in range(8):
+            ref_k = _flint_deriv1(fam, -0.5 + k, z_dec)
+            assert abs(seq_g[k] - ref_k) / abs(ref_k) < 1e-12

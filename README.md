@@ -38,11 +38,11 @@
 
 ---
 
-Compute principal-sheet complex Bessel functions (`jv`, `yv`, `iv`, `kv` and first
-derivatives `jvp`, `yvp`, `ivp`, `kvp`) across all finite `binary64` arguments and
-real orders `|nu| < 2^53` on CPU (Numba / NumPy / Array API / `@njit`) and CUDA
-(PyTorch / CuPy / `numba-cuda-mlir`) through a single unified API with
-recurrence-accelerated sequences (`*_all`).
+Compute principal-sheet complex Bessel and Hankel functions (`jv`, `yv`, `iv`, `kv`,
+`hankel1`, `hankel2` and first derivatives `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp`)
+across all finite `binary64` arguments and real orders `|nu| < 2^53` on CPU (Numba /
+NumPy / Array API / `@njit`) and CUDA (PyTorch / CuPy / `numba-cuda-mlir`) through a
+single unified API with recurrence-accelerated sequences (`*_all`).
 
 ## Installation
 
@@ -63,13 +63,14 @@ pip install "numba-bessel[cuda]"
 ```python
 import numpy as np
 from numba import njit
-from numba_bessel import OK, jv, jv_all, kv
+from numba_bessel import OK, hankel1, jv, jv_all, kv
 
 # Arbitrary real orders |nu| < 2^53 (positive and negative)
 nu = np.array([2.3, -1.5])
 z = np.array([1.2 + 0.4j, complex(-2.0, -0.0)])  # negative-real cut lips use ±0.0
 vals = jv(nu, z)
-assert vals.shape == (2,) and np.isfinite(vals).all()
+h1 = hankel1(nu, z)
+assert vals.shape == h1.shape == (2,) and np.isfinite(vals).all() and np.isfinite(h1).all()
 
 # Recurrence-accelerated sequence nu, nu+1, ..., nu+n_end-1
 seq, status = jv_all(-1.3, z, n_end=4, return_status=True)

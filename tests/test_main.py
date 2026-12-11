@@ -14,6 +14,8 @@ from numba import njit
 
 from tests._cases import (
     FAMILIES,
+    FAMILY_NAMES,
+    ORDINARY_FAMILIES,
     Case,
     expected_lip_sign,
     fixed_cases,
@@ -70,7 +72,7 @@ def score(backend, family, rows, *, check_lips=False, full_range=False):
         if status != 0 or not np.isfinite(result):
             problems.append(f"{where}: expected finite OK, got {result!r}, {status}")
             continue
-        if case.z.real > 0 and case.z.imag == 0 and result.imag != 0:
+        if family not in {"H1", "H2"} and case.z.real > 0 and case.z.imag == 0 and result.imag != 0:
             problems.append(f"{where}: positive axis imaginary component {result.imag}")
         if check_lips and case.label == "distinct lips":
             if result.imag * expected_lip_sign(family, case) <= 0:
@@ -122,7 +124,7 @@ def test_cpu_input_bits():
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_scalar_gate(api, family):
-    scalar = getattr(api, f"{family.lower()}v")
+    scalar = getattr(api, FAMILY_NAMES[family])
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -153,7 +155,7 @@ def test_cpu_scalar_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_negative_order_gate(api, family):
-    scalar = getattr(api, f"{family.lower()}v")
+    scalar = getattr(api, FAMILY_NAMES[family])
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -166,7 +168,7 @@ def test_cpu_negative_order_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_full_range_gate(api, family):
-    scalar = getattr(api, f"{family.lower()}v")
+    scalar = getattr(api, FAMILY_NAMES[family])
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -179,7 +181,7 @@ def test_cpu_full_range_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_sequence_gate(api, family):
-    sequence = getattr(api, f"{family.lower()}v_all")
+    sequence = getattr(api, f"{FAMILY_NAMES[family]}_all")
 
     @njit(fastmath=False)
     def run(nu, z, n_end):
@@ -221,7 +223,7 @@ def full_range_sequence_rows(family, run):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_full_range_sequences(api, family):
-    sequence = getattr(api, f"{family.lower()}v_all")
+    sequence = getattr(api, f"{FAMILY_NAMES[family]}_all")
 
     @njit(fastmath=False)
     def run(nu, z, length):
@@ -244,20 +246,24 @@ def sequence_rows(family, run):
 
 def _recurrence_specs(family):
     yield 0.3, 1.2 + 0.4j, 12  # R2 small disk
-    yield 0.25, 10.0 + 0.0j if family in {"J", "Y"} else 2.0 + 10.0j, 80  # R3 integral -> R5
-    yield 0.25, 45.0 + 3.0j if family in {"J", "Y"} else 3.0 + 45.0j, 90  # R3 Hankel -> R5
+    yield 0.25, 10.0 + 0.0j if family in ORDINARY_FAMILIES else 2.0 + 10.0j, 80  # R3 integral -> R5
+    yield 0.25, 45.0 + 3.0j if family in ORDINARY_FAMILIES else 3.0 + 45.0j, 90  # R3 Hankel -> R5
     yield -3.3, complex(-2.0, -0.0), 10  # negative crossing + cut lip
     yield -4.5, 1.5 + 0.5j, 12  # negative half-integer crossing
     yield -5.0, 2.0 - 1.0j, 14  # negative integer crossing zero
-    yield 0.25, 50.0 + 2.0j if family in {"J", "Y"} else 2.0 + 50.0j, 90  # through turning point
-    z_osc = 300.0 + 0.0j if family in {"J", "Y"} else 300.0j
+    yield (
+        0.25,
+        50.0 + 2.0j if family in ORDINARY_FAMILIES else 2.0 + 50.0j,
+        90,
+    )  # through turning point
+    z_osc = 300.0 + 0.0j if family in ORDINARY_FAMILIES else 300.0j
     yield 0.25, z_osc, 350  # multi-tile + oscillatory re-anchoring
 
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_recurrence_matches_pointwise(api, family):
-    scalar = getattr(api, f"{family.lower()}v")
-    seq_fn = getattr(api, f"{family.lower()}v_all")
+    scalar = getattr(api, FAMILY_NAMES[family])
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
     rows = []
     for nu, z, length in _recurrence_specs(family):
         seq, st = seq_fn(nu, z, length, return_status=True)
@@ -483,8 +489,8 @@ def gpu():
 @pytest.fixture
 def cuda_batch(gpu, api, family):
     cuda, cuda_array_cls = gpu
-    single_fn = getattr(api, f"{family.lower()}v")
-    seq_fn = getattr(api, f"{family.lower()}v_all")
+    single_fn = getattr(api, FAMILY_NAMES[family])
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
 
     def batch(cases, width=None):
         nu, z = inputs(cases)
@@ -518,7 +524,7 @@ def test_cuda_gate(gpu, api, cuda_batch, family):
 
     # Verify return_status=False returns GPU array directly without status tuple.
     nu, z = inputs(REJECTED[:4])
-    seq_fn = getattr(api, f"{family.lower()}v_all")
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
     only_d = seq_fn(cuda_array_cls(cuda.to_device(nu)), cuda_array_cls(cuda.to_device(z)), 4)
     assert isinstance(only_d, cuda_array_cls)
     only_host = only_d.to_host()
@@ -560,8 +566,8 @@ def test_cuda_full_range_sequences(cuda_batch, family):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cuda_recurrence_matches_pointwise(gpu, api, family):
     cuda, cuda_array_cls = gpu
-    seq_fn = getattr(api, f"{family.lower()}v_all")
-    cpu_scalar = getattr(api, f"{family.lower()}v")
+    seq_fn = getattr(api, f"{FAMILY_NAMES[family]}_all")
+    cpu_scalar = getattr(api, FAMILY_NAMES[family])
     rows = []
     for nu, z, length in _recurrence_specs(family):
         dnu = cuda_array_cls(cuda.to_device(np.array([nu], dtype=np.float64)))
@@ -625,3 +631,97 @@ def test_cuda_array_api_dispatch(gpu, api):
         api.jv(nu_np, cuda_array_cls(cuda.to_device(z_np)))
     with pytest.raises(TypeError):
         api.jv(cuda.to_device(nu_np), cuda.to_device(z_np))
+
+
+def test_hankel_symmetry_axes_and_decay(api, gpu):
+    cuda, cuda_array_cls = gpu
+
+    # Bit-for-bit conjugate symmetry on the positive real axis (ignoring Im ±0)
+    for nu in (0.0, 0.25, -0.35, -2.0, 3.5, 35.25):
+        for x in (0.35, 2.0, 40.0):
+            h1p = api.hankel1(nu, complex(x, 0.0))
+            h1n = api.hankel1(nu, complex(x, -0.0))
+            h2p = api.hankel2(nu, complex(x, 0.0))
+            h2n = api.hankel2(nu, complex(x, -0.0))
+            assert h1p == h1n == h2p.conjugate() == h2n.conjugate()
+            assert abs(h1p.imag) > 0.0
+
+    # Analytic continuity across the imaginary axis (no spurious K(∓iz) branch cut)
+    for nu in (0.25, -1.3):
+        assert abs(api.hankel1(nu, -1e-7 - 2.0j) - api.hankel1(nu, 1e-7 - 2.0j)) < 1e-5
+        assert abs(api.hankel2(nu, -1e-7 + 2.0j) - api.hankel2(nu, 1e-7 + 2.0j)) < 1e-5
+
+    im_cases = (
+        ("H1", (Case(0.25, 0, -1.5 - 1.5j, "Q3"), Case(-1.3, 0, 1.5 - 1.5j, "Q4"))),
+        ("H2", (Case(0.25, 0, -1.5 + 1.5j, "Q2"), Case(-1.3, 0, 1.5 + 1.5j, "Q1"))),
+    )
+    for fam, quad_cases in im_cases:
+        fn = getattr(api, FAMILY_NAMES[fam])
+        nu_a, z_a = inputs(quad_cases)
+        score(
+            f"CPU {fam} growing half-plane",
+            fam,
+            ((c, *fn(c.nu, c.z, return_status=True)) for c in quad_cases),
+        )
+        g_v, g_s = fn(
+            cuda_array_cls(cuda.to_device(nu_a)),
+            cuda_array_cls(cuda.to_device(z_a)),
+            return_status=True,
+        )
+        score(
+            f"CUDA {fam} growing half-plane",
+            fam,
+            zip(quad_cases, g_v.to_host(), g_s.to_host(), strict=True),
+        )
+
+    # Deep decaying half-plane where jv ± 1j*yv overflows completely (> exp(709))
+    decay_h1 = (
+        Case(0.25, 0, 0.375 + 730.0j, "deep decay H1"),
+        Case(-2.3, 0, -5.0 + 720.0j, "deep decay neg H1"),
+        Case(500.0, 0, 10.0 + 500.0j, "deep decay tp H1"),
+    )
+    decay_h2 = (
+        Case(0.25, 0, 0.375 - 730.0j, "deep decay H2"),
+        Case(-2.3, 0, -5.0 - 720.0j, "deep decay neg H2"),
+        Case(500.0, 0, 10.0 - 500.0j, "deep decay tp H2"),
+    )
+    for fam, d_cases, z_seq in (
+        ("H1", decay_h1, 0.375 + 720.0j),
+        ("H2", decay_h2, 0.375 - 720.0j),
+    ):
+        fn = getattr(api, FAMILY_NAMES[fam])
+        seq_fn = getattr(api, f"{FAMILY_NAMES[fam]}_all")
+        nu_a, z_a = inputs(d_cases)
+        score(
+            f"CPU {fam} decay",
+            fam,
+            ((c, *fn(c.nu, c.z, return_status=True)) for c in d_cases),
+            full_range=True,
+        )
+        g_v, g_s = fn(
+            cuda_array_cls(cuda.to_device(nu_a)),
+            cuda_array_cls(cuda.to_device(z_a)),
+            return_status=True,
+        )
+        score(
+            f"CUDA {fam} decay",
+            fam,
+            zip(d_cases, g_v.to_host(), g_s.to_host(), strict=True),
+            full_range=True,
+        )
+        seq_c, st_c = seq_fn(0.25, z_seq, 16, return_status=True)
+        assert st_c == api.OK
+        seq_g, st_g = seq_fn(
+            cuda_array_cls(cuda.to_device(np.array([0.25], dtype=np.float64))),
+            cuda_array_cls(cuda.to_device(np.array([z_seq], dtype=np.complex128))),
+            16,
+            return_status=True,
+        )
+        assert st_g.to_host()[0] == api.OK
+        assert np.max(np.abs(seq_c - seq_g.to_host()[0]) / np.abs(seq_c)) < 1e-13
+        score(
+            f"CUDA {fam} decay seq",
+            fam,
+            ((Case(0.25, k, z_seq, "decay seq"), seq_g.to_host()[0, k], 0) for k in range(16)),
+            full_range=True,
+        )
