@@ -28,6 +28,13 @@ dependencies = [
   "numba>=0.63",
   "numpy>=1.22",
 ]
+optional-dependencies.cli = [
+  "cyclopts>=3",
+  "jax>=0.12; sys_platform!='linux' or (platform_machine!='x86_64' and platform_machine!='aarch64')",
+  "jax[cuda13]>=0.12; sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')",
+  "scipy>=1.14",
+  "seaborn>=0.13",
+]
 optional-dependencies.cuda = [
   """\
   numba-cuda-mlir[cu13]>=0.6.1; (platform_machine=='aarch64' and sys_platform=='linux') or (platform_machine=='x86_64' \
@@ -40,6 +47,7 @@ urls."Bug Tracker" = "https://github.com/34j/numba-bessel/issues"
 urls.Changelog = "https://github.com/34j/numba-bessel/blob/main/CHANGELOG.md"
 urls.documentation = "https://numba-bessel.readthedocs.io"
 urls.repository = "https://github.com/34j/numba-bessel"
+scripts.numba-bessel = "numba_bessel.cli:app"
 
 [dependency-groups]
 dev = [

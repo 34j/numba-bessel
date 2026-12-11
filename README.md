@@ -38,10 +38,11 @@
 
 ---
 
-Compute principal-sheet complex Bessel functions (`J`, `Y`, `I`, `K`) across all
-finite `binary64` arguments and real orders `|nu| < 2^53` on CPU (Numba / NumPy /
-Array API / `@njit`) and CUDA (PyTorch / CuPy / `numba-cuda-mlir`) through a
-single unified API with recurrence-accelerated sequences (`*_all`).
+Compute principal-sheet complex Bessel functions (`jv`, `yv`, `iv`, `kv` and first
+derivatives `jvp`, `yvp`, `ivp`, `kvp`) across all finite `binary64` arguments and
+real orders `|nu| < 2^53` on CPU (Numba / NumPy / Array API / `@njit`) and CUDA
+(PyTorch / CuPy / `numba-cuda-mlir`) through a single unified API with
+recurrence-accelerated sequences (`*_all`).
 
 ## Installation
 
@@ -62,26 +63,26 @@ pip install "numba-bessel[cuda]"
 ```python
 import numpy as np
 from numba import njit
-from numba_bessel import OK, besselj, besselj_all, besselk
+from numba_bessel import OK, jv, jv_all, kv
 
 # Arbitrary real orders |nu| < 2^53 (positive and negative)
 nu = np.array([2.3, -1.5])
 z = np.array([1.2 + 0.4j, complex(-2.0, -0.0)])  # negative-real cut lips use ±0.0
-vals = besselj(nu, z)
+vals = jv(nu, z)
 assert vals.shape == (2,) and np.isfinite(vals).all()
 
 # Recurrence-accelerated sequence nu, nu+1, ..., nu+n_end-1
-seq, status = besselj_all(-1.3, z, n_end=4, return_status=True)
+seq, status = jv_all(-1.3, z, n_end=4, return_status=True)
 assert seq.shape == (2, 4) and np.all(status == OK)
 
 # Failed evaluations return nan+nanj and diagnostic status codes
-bad_val, bad_status = besselk(0.0, 0.0j, return_status=True)
+bad_val, bad_status = kv(0.0, 0.0j, return_status=True)
 assert np.isnan(bad_val) and bad_status != OK
 
 # Direct use inside @njit (scalar inputs and return_status)
 @njit(fastmath=False)
 def eval_inside_njit(nu_s: float, z_s: complex) -> complex:
-    return besselj(nu_s, z_s)
+    return jv(nu_s, z_s)
 
 assert np.isfinite(eval_inside_njit(3.3, 1.5 + 0.25j))
 ```
@@ -95,15 +96,26 @@ The same functions dispatch to CUDA automatically when given GPU arrays via
 
 ```python
 import torch
-from numba_bessel import besselj, besselj_all
+from numba_bessel import jv, jv_all
 
 torch.set_default_device("cuda")
 nu = torch.tensor([2.3, -1.5], dtype=torch.float64)
 z = torch.tensor([1.2 + 0.4j, complex(-2.0, -0.0)], dtype=torch.complex128)
 
-vals = besselj(nu, z)
-seq = besselj_all(-1.3, z, n_end=4)  # shape: (2, 4) on cuda:0
+vals = jv(nu, z)
+seq = jv_all(-1.3, z, n_end=4)  # shape: (2, 4) on cuda:0
 ```
+
+## Benchmark
+
+Steady-state median runtime across 32,768 complex entries and 32 consecutive orders (`nu = 0..31`; 1,048,576 evaluations) comparing `scipy.special (CPU)`, `jax.scipy.special (CUDA)`, `numba-bessel (CPU)` (`17.8x–32.8x` faster than SciPy on AMD Ryzen 9 3950X), and `numba-bessel (CUDA)` (`1.2x–2.9x` faster than JAX CUDA, `10.4x–21.5x` faster than SciPy on RTX 4070 SUPER):
+
+```shell
+pip install "numba-bessel[cli,cuda]"
+numba-bessel benchmark && numba-bessel benchmark-plot
+```
+
+![Benchmark comparison](benchmark/benchmark.png)
 
 See the [algorithm reference](docs/algorithm.md) for the mathematical proofs,
 regional numerical portfolio, recurrence architecture, and qualification results.

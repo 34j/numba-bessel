@@ -63,7 +63,7 @@ def _register_offset(overload, types):
         return lambda first: -1  # noqa: ARG005 (overload signature must match)
 
 
-def _build(compile_fn):
+def _build(compile_fn, *, cuda_libdevice=None):
     """Bind the same Python bodies to CPU or CUDA device dispatchers."""
 
     @compile_fn
@@ -112,10 +112,12 @@ def _build(compile_fn):
 
     @compile_fn
     def full_phase(mu, j, s):
-        if mu == 0.5:
-            c, d = 0.0, float(s)
-        elif mu == -0.5:
-            c, d = 0.0, -float(s)
+        if mu > 0.25:
+            a = math.pi * (0.5 - mu)
+            c, d = math.sin(a), float(s) * math.cos(a)
+        elif mu < -0.25:
+            a = math.pi * (0.5 + mu)
+            c, d = math.sin(a), -float(s) * math.cos(a)
         else:
             angle = s * math.pi * mu
             c, d = math.cos(angle), math.sin(angle)
@@ -123,37 +125,76 @@ def _build(compile_fn):
             c, d = -c, -d
         return complex(c, d)
 
-    @compile_fn
-    def two_sum(a, b):
-        s = a + b
-        v = s - a
-        return s, (a - (s - v)) + (b - v)
+    if cuda_libdevice is not None:
 
-    @compile_fn
-    def two_prod(a, b):
-        p = a * b
-        ca = 134217729.0 * a
-        cb = 134217729.0 * b
-        ah = ca - (ca - a)
-        bh = cb - (cb - b)
-        al = a - ah
-        bl = b - bh
-        return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+        @compile_fn
+        def two_sum(a, b):
+            af = float(a)
+            bf = float(b)
+            s = cuda_libdevice.dadd_rn(af, bf)
+            v = cuda_libdevice.dadd_rn(s, -af)
+            return s, cuda_libdevice.dadd_rn(
+                cuda_libdevice.dadd_rn(af, -cuda_libdevice.dadd_rn(s, -v)),
+                cuda_libdevice.dadd_rn(bf, -v),
+            )
 
-    @compile_fn
-    def dd_add(ah, al, bh, bl):
-        sh, sl = two_sum(ah, bh)
-        th, tl = two_sum(al, bl)
-        sl += th
-        sh, sl = two_sum(sh, sl)
-        sl += tl
-        return two_sum(sh, sl)
+        @compile_fn
+        def two_prod(a, b):
+            af = float(a)
+            bf = float(b)
+            p = cuda_libdevice.dmul_rn(af, bf)
+            return p, cuda_libdevice.fma_rn(af, bf, -p)
 
-    @compile_fn
-    def dd_mul(ah, al, bh, bl):
-        ph, pl = two_prod(ah, bh)
-        pl += ah * bl + al * bh
-        return two_sum(ph, pl)
+        @compile_fn
+        def dd_add(ah, al, bh, bl):
+            sh, sl = two_sum(ah, bh)
+            th, tl = two_sum(al, bl)
+            sl = cuda_libdevice.dadd_rn(sl, th)
+            sh, sl = two_sum(sh, sl)
+            sl = cuda_libdevice.dadd_rn(sl, tl)
+            return two_sum(sh, sl)
+
+        @compile_fn
+        def dd_mul(ah, al, bh, bl):
+            ph, pl = two_prod(ah, bh)
+            pl = cuda_libdevice.fma_rn(
+                float(ah), float(bl), cuda_libdevice.fma_rn(float(al), float(bh), pl)
+            )
+            return two_sum(ph, pl)
+
+    else:
+
+        @compile_fn
+        def two_sum(a, b):
+            s = a + b
+            v = s - a
+            return s, (a - (s - v)) + (b - v)
+
+        @compile_fn
+        def two_prod(a, b):
+            p = a * b
+            ca = 134217729.0 * a
+            cb = 134217729.0 * b
+            ah = ca - (ca - a)
+            bh = cb - (cb - b)
+            al = a - ah
+            bl = b - bh
+            return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+
+        @compile_fn
+        def dd_add(ah, al, bh, bl):
+            sh, sl = two_sum(ah, bh)
+            th, tl = two_sum(al, bl)
+            sl += th
+            sh, sl = two_sum(sh, sl)
+            sl += tl
+            return two_sum(sh, sl)
+
+        @compile_fn
+        def dd_mul(ah, al, bh, bl):
+            ph, pl = two_prod(ah, bh)
+            pl += ah * bl + al * bh
+            return two_sum(ph, pl)
 
     @compile_fn
     def dd_div(ah, al, bh, bl):
@@ -251,7 +292,7 @@ def _build(compile_fn):
 
     @compile_fn
     def dd_sincos_reduced(yh, yl):
-        k = math.floor(yh / _TWOPI_0 + 0.5)
+        k = float(math.floor(yh / _TWOPI_0 + 0.5))
         p0h, p0l = two_prod(k, _TWOPI_0)
         p1h, p1l = two_prod(k, _TWOPI_1)
         p2h, p2l = two_prod(k, _TWOPI_2)
@@ -422,28 +463,55 @@ def _build(compile_fn):
         return k0, complex(d1.real / r, d1.imag / r)
 
     @compile_fn
-    def k_integral_scaled(w, inv, a):
-        total = corr = 0.0j
-        for k in range(-576, 45):
-            s = 0.125 * k
-            t = math.exp(s)
-            p = 1.0 + (0.5 * t) * inv
-            log_abs = math.log(math.hypot(p.real, p.imag))
-            theta = (a - 1.0) * math.atan2(p.imag, p.real)
-            mag = math.exp(a * s - t + (a - 1.0) * log_abs)
-            delta = mag * complex(math.cos(theta), math.sin(theta)) - corr
-            new = total + delta
-            corr = (new - total) - delta
-            total = new
+    def inv_gamma_small(a):
         shift = 0 if a <= 1.5 else 1
         mu = a - (1 + shift)
         e, o = gamma_parts(mu)
         g = math.exp(e + mu * o)
         if shift:
             g /= a - 1.0
+        return g
+
+    @compile_fn
+    def k_integral_pair_scaled(w, inv, a0, a1):
+        h = 0.20
+        s0 = -20.0
+        c1_0 = 0.5 * (a0 - 1.0) * inv - 1.0
+        tot0 = complex(math.exp(a0 * s0) / (math.exp(a0 * h) - 1.0), 0.0) + c1_0 * (
+            math.exp((a0 + 1.0) * s0) / (math.exp((a0 + 1.0) * h) - 1.0)
+        )
+        c1_1 = 0.5 * (a1 - 1.0) * inv - 1.0
+        tot1 = complex(math.exp(a1 * s0) / (math.exp(a1 * h) - 1.0), 0.0) + c1_1 * (
+            math.exp((a1 + 1.0) * s0) / (math.exp((a1 + 1.0) * h) - 1.0)
+        )
+        cor0 = cor1 = _ZERO
+        unit_step = a1 == a0 + 1.0
+        for k in range(-100, 23):
+            s = h * k
+            t = math.exp(s)
+            p = 1.0 + (0.5 * t) * inv
+            log_abs = math.log(math.hypot(p.real, p.imag))
+            atan_p = math.atan2(p.imag, p.real)
+            th0 = (a0 - 1.0) * atan_p
+            m0 = math.exp(a0 * s - t + (a0 - 1.0) * log_abs)
+            term0 = m0 * complex(math.cos(th0), math.sin(th0))
+            if unit_step:
+                term1 = term0 * (t * p)
+            else:
+                th1 = (a1 - 1.0) * atan_p
+                m1 = math.exp(a1 * s - t + (a1 - 1.0) * log_abs)
+                term1 = m1 * complex(math.cos(th1), math.sin(th1))
+            d0 = term0 - cor0
+            n0 = tot0 + d0
+            cor0 = (n0 - tot0) - d0
+            tot0 = n0
+            d1 = term1 - cor1
+            n1 = tot1 + d1
+            cor1 = (n1 - tot1) - d1
+            tot1 = n1
         phi = w.imag + 0.5 * math.atan2(w.imag, w.real)
-        pref = math.sqrt(math.pi / (2.0 * abs(w)))
-        return (0.125 * g * pref) * complex(math.cos(phi), -math.sin(phi)) * total
+        pref = (h * math.sqrt(math.pi / (2.0 * abs(w)))) * complex(math.cos(phi), -math.sin(phi))
+        return (inv_gamma_small(a0) * pref) * tot0, (inv_gamma_small(a1) * pref) * tot1
 
     @compile_fn
     def continue_value(kind, iv, kv, mu, j, left, lip, turn, neg):
@@ -559,54 +627,117 @@ def _build(compile_fn):
         return acc * (p**m)
 
     @compile_fn
+    def airy_asymp_sector(z):
+        rz = cmath.sqrt(z)
+        z14 = cmath.sqrt(rz)
+        zeta = (2.0 / 3.0) * z * rz
+        inv = 1.0 / zeta
+        s_ai = 1.0 + 0.0j
+        s_aip = 1.0 + 0.0j
+        p = 1.0 + 0.0j
+        ak = 1.0
+        for k in range(1, 24):
+            ak *= ((6 * k - 5) * (6 * k - 3) * (6 * k - 1)) / (216.0 * k * (2 * k - 1))
+            p *= -inv
+            t_ai = ak * p
+            t_aip = -((6 * k + 1) / (6 * k - 1)) * t_ai
+            s_ai += t_ai
+            s_aip += t_aip
+            if abs(t_ai) < 1e-17 and abs(t_aip) < 1e-17:
+                break
+        c = 0.28209479177387814
+        ph = complex(math.cos(zeta.imag), -math.sin(zeta.imag))
+        ai = (c / z14) * ph * s_ai
+        aip = -(c * z14) * ph * s_aip
+        return ai, aip, -zeta.real
+
+    @compile_fn
     def airy_maclaurin_dd(zr, zrl, zi, zil):
         z2r, z2rl, z2i, z2il = cdd_mul(zr, zrl, zi, zil, zr, zrl, zi, zil)
+        z3r, z3rl, z3i, z3il = cdd_mul(z2r, z2rl, z2i, z2il, zr, zrl, zi, zil)
         fr, frl, fi, fil = 1.0, 0.0, 0.0, 0.0
-        gr, grl, gi, gil = zr, zrl, zi, zil
-        fp_r, fprl, fpi, fpil = 0.0, 0.0, 0.0, 0.0
-        gpr, gprl, gpi, gpil = 1.0, 0.0, 0.0, 0.0
-        tr, trl, ti, til = 1.0, 0.0, 0.0, 0.0
-        sr, srl, si, sil = zr, zrl, zi, zil
-        for k in range(1, 70):
-            inv_dfh, inv_dfl = dd_div(1.0, 0.0, float(3 * k - 1), 0.0)
-            inv_dgh, inv_dgl = dd_div(1.0, 0.0, float(3 * k), 0.0)
-            p1r, p1rl, p1i, p1il = cdd_mul(tr, trl, ti, til, z2r, z2rl, z2i, z2il)
-            p1r, p1rl, p1i, p1il = cdd_mul(p1r, p1rl, p1i, p1il, inv_dfh, inv_dfl, 0.0, 0.0)
-            fp_r, fprl, fpi, fpil = cdd_add(fp_r, fprl, fpi, fpil, p1r, p1rl, p1i, p1il)
-            p1r, p1rl, p1i, p1il = cdd_mul(p1r, p1rl, p1i, p1il, zr, zrl, zi, zil)
-            tr, trl, ti, til = cdd_mul(p1r, p1rl, p1i, p1il, inv_dgh, inv_dgl, 0.0, 0.0)
-            fr, frl, fi, fil = cdd_add(fr, frl, fi, fil, tr, trl, ti, til)
-
-            p2r, p2rl, p2i, p2il = cdd_mul(sr, srl, si, sil, z2r, z2rl, z2i, z2il)
-            p2r, p2rl, p2i, p2il = cdd_mul(p2r, p2rl, p2i, p2il, inv_dgh, inv_dgl, 0.0, 0.0)
+        gr, grl, gi, gil = 1.0, 0.0, 0.0, 0.0
+        fp_r, fp_rl, fp_i, fp_il = 0.0, 0.0, 0.0, 0.0
+        gpr, gprl, gpi, gpil = 0.0, 0.0, 0.0, 0.0
+        ur, url, ui, uil = 1.0, 0.0, 0.0, 0.0
+        vr, vrl, vi, vil = 1.0, 0.0, 0.0, 0.0
+        for k in range(1, 60):
+            d1h, d1l = dd_div(1.0, 0.0, float(3 * k - 1), 0.0)
+            d2h, d2l = dd_div(1.0, 0.0, float(3 * k), 0.0)
+            d3h, d3l = dd_div(1.0, 0.0, float(3 * k + 1), 0.0)
+            p1r, p1rl = dd_mul(ur, url, d1h, d1l)
+            p1i, p1il = dd_mul(ui, uil, d1h, d1l)
+            fp_r, fp_rl, fp_i, fp_il = cdd_add(fp_r, fp_rl, fp_i, fp_il, p1r, p1rl, p1i, p1il)
+            p2r, p2rl = dd_mul(vr, vrl, d2h, d2l)
+            p2i, p2il = dd_mul(vi, vil, d2h, d2l)
             gpr, gprl, gpi, gpil = cdd_add(gpr, gprl, gpi, gpil, p2r, p2rl, p2i, p2il)
-            inv_sh, inv_sl = dd_div(1.0, 0.0, float(3 * k + 1), 0.0)
-            p2r, p2rl, p2i, p2il = cdd_mul(p2r, p2rl, p2i, p2il, zr, zrl, zi, zil)
-            sr, srl, si, sil = cdd_mul(p2r, p2rl, p2i, p2il, inv_sh, inv_sl, 0.0, 0.0)
-            gr, grl, gi, gil = cdd_add(gr, grl, gi, gil, sr, srl, si, sil)
 
-            mag_t = abs(tr) + abs(ti) + abs(sr) + abs(si)
-            mag_s = abs(fr) + abs(fi) + abs(gr) + abs(gi)
-            if mag_t < 1e-34 * mag_s:
+            ffh, ffl = dd_mul(d1h, d1l, d2h, d2l)
+            gfh, gfl = dd_mul(d2h, d2l, d3h, d3l)
+            ur, url, ui, uil = cdd_mul(ur, url, ui, uil, z3r, z3rl, z3i, z3il)
+            ur, url = dd_mul(ur, url, ffh, ffl)
+            ui, uil = dd_mul(ui, uil, ffh, ffl)
+            vr, vrl, vi, vil = cdd_mul(vr, vrl, vi, vil, z3r, z3rl, z3i, z3il)
+            vr, vrl = dd_mul(vr, vrl, gfh, gfl)
+            vi, vil = dd_mul(vi, vil, gfh, gfl)
+
+            fr, frl, fi, fil = cdd_add(fr, frl, fi, fil, ur, url, ui, uil)
+            gr, grl, gi, gil = cdd_add(gr, grl, gi, gil, vr, vrl, vi, vil)
+            if abs(ur) + abs(ui) + abs(vr) + abs(vi) < 1e-34 * (
+                abs(fr) + abs(fi) + abs(gr) + abs(gi)
+            ):
                 break
-        a1r, a1rl, a1i, a1il = cdd_mul(_AI_C1_HI, _AI_C1_LO, 0.0, 0.0, fr, frl, fi, fil)
-        a2r, a2rl, a2i, a2il = cdd_mul(_AI_C2_HI, _AI_C2_LO, 0.0, 0.0, gr, grl, gi, gil)
+        gr, grl, gi, gil = cdd_mul(zr, zrl, zi, zil, gr, grl, gi, gil)
+        fp_r, fp_rl, fp_i, fp_il = cdd_mul(z2r, z2rl, z2i, z2il, fp_r, fp_rl, fp_i, fp_il)
+        gp3r, gp3rl, gp3i, gp3il = cdd_mul(z3r, z3rl, z3i, z3il, gpr, gprl, gpi, gpil)
+        gpr, gprl, gpi, gpil = cdd_add(1.0, 0.0, 0.0, 0.0, gp3r, gp3rl, gp3i, gp3il)
+
+        a1r, a1rl = dd_mul(_AI_C1_HI, _AI_C1_LO, fr, frl)
+        a1i, a1il = dd_mul(_AI_C1_HI, _AI_C1_LO, fi, fil)
+        a2r, a2rl = dd_mul(_AI_C2_HI, _AI_C2_LO, gr, grl)
+        a2i, a2il = dd_mul(_AI_C2_HI, _AI_C2_LO, gi, gil)
         air, _, aii, _ = cdd_add(a1r, a1rl, a1i, a1il, -a2r, -a2rl, -a2i, -a2il)
-        b1r, b1rl, b1i, b1il = cdd_mul(_AI_C1_HI, _AI_C1_LO, 0.0, 0.0, fp_r, fprl, fpi, fpil)
-        b2r, b2rl, b2i, b2il = cdd_mul(_AI_C2_HI, _AI_C2_LO, 0.0, 0.0, gpr, gprl, gpi, gpil)
+
+        b1r, b1rl = dd_mul(_AI_C1_HI, _AI_C1_LO, fp_r, fp_rl)
+        b1i, b1il = dd_mul(_AI_C1_HI, _AI_C1_LO, fp_i, fp_il)
+        b2r, b2rl = dd_mul(_AI_C2_HI, _AI_C2_LO, gpr, gprl)
+        b2i, b2il = dd_mul(_AI_C2_HI, _AI_C2_LO, gpi, gpil)
         aipr, _, aipi, _ = cdd_add(b1r, b1rl, b1i, b1il, -b2r, -b2rl, -b2i, -b2il)
         return complex(air, aii), complex(aipr, aipi), 0.0
 
     @compile_fn
     def airy_scaled(zr, zrl, zi, zil):
         z = complex(zr, zi)
-        if abs(math.atan2(zi, zr)) <= math.pi / 3.0 and abs(z) > 5.5:
+        az = math.hypot(zr, zi)
+        ang = abs(math.atan2(zi, zr))
+        if az >= 9.0:
+            if ang <= (2.0 / 3.0) * math.pi:
+                return airy_asymp_sector(z)
+            rot_p = complex(-0.5, _SQRT3_2_HI)
+            rot_m = complex(-0.5, -_SQRT3_2_HI)
+            a1 = ap1 = a2 = ap2 = _ZERO
+            s1 = s2 = 0.0
+            for b_idx in range(2):
+                zb = z * rot_m if b_idx == 0 else z * rot_p
+                ab, apb, sb = airy_asymp_sector(zb)
+                if b_idx == 0:
+                    a1, ap1, s1 = ab, apb, sb
+                else:
+                    a2, ap2, s2 = ab, apb, sb
+            sm = max(s1, s2)
+            w1 = math.exp(s1 - sm)
+            w2 = math.exp(s2 - sm)
+            ai = -rot_m * a1 * w1 - rot_p * a2 * w2
+            aip = -rot_p * ap1 * w1 - rot_m * ap2 * w2
+            return ai, aip, sm
+        if ang <= math.pi / 3.0 and az > 5.5:
             rz = cmath.sqrt(z)
             w = (2.0 / 3.0) * z * rz
             inv = 1.0 / w
             s3 = math.sqrt(3.0)
-            ai_h = (rz / (math.pi * s3)) * k_integral_scaled(w, inv, 5.0 / 6.0)
-            aip_h = -(z / (math.pi * s3)) * k_integral_scaled(w, inv, 7.0 / 6.0)
+            k56, k76 = k_integral_pair_scaled(w, inv, 5.0 / 6.0, 7.0 / 6.0)
+            ai_h = (rz / (math.pi * s3)) * k56
+            aip_h = -(z / (math.pi * s3)) * k76
             return ai_h, aip_h, -w.real
         return airy_maclaurin_dd(zr, zrl, zi, zil)
 
@@ -909,28 +1040,27 @@ def _build(compile_fn):
             ih, kh = hankel_asymptotic(wq, mu, 0, parity, 0)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            return ih, wq.real, 0.0, kh, -wq.real, 0.0, OK
+            return ih, wq.real, 0.0, kh, -wq.real, 0.0, _ZERO, False, OK
 
         # Region 5: j >= 28 (alpha >= 27.5), all finite r > 0 and all angles.
         if j >= 28:
             ih, sih, sil, kh, skh, skl = olver_ik(wq, alpha_hi, alpha_lo, mu, parity)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            return ih, sih, sil, kh, skh, skl, OK
+            return ih, sih, sil, kh, skh, skl, _ZERO, False, OK
 
         # Region 4: rho > 120, j <= 27
         if rho > 120.0:
             ih, kh = hankel_asymptotic(wq, mu, j, parity, 56)
             if conj_w:
                 ih, kh = ih.conjugate(), kh.conjugate()
-            return ih, wq.real, 0.0, kh, -wq.real, 0.0, OK
+            return ih, wq.real, 0.0, kh, -wq.real, 0.0, _ZERO, False, OK
 
         # Region 3: 2.5 < rho <= 120, j <= 27
         if rw > 2.5 and rho > 2.5:
             inv = 1.0 / w
-            if rho <= 35.0:
-                k0 = k_integral_scaled(w, inv, abs(mu) + 0.5)
-                k1 = k_integral_scaled(w, inv, mu + 1.5)
+            if rho <= 22.0:
+                k0, k1 = k_integral_pair_scaled(w, inv, abs(mu) + 0.5, mu + 1.5)
             else:
                 _, k0 = hankel_asymptotic(wq, mu, 0, 0, 56)
                 _, k1 = hankel_asymptotic(wq, mu, 1, 1, 56)
@@ -969,9 +1099,9 @@ def _build(compile_fn):
                         yn = complex(math.ldexp(yn.real, -ye), math.ldexp(yn.imag, -ye))
                 wronsk = w * (yc * kj1 + yn * kj)
                 if wronsk.real == 0.0 and wronsk.imag == 0.0:
-                    return _ZERO, 0.0, 0.0, _ZERO, 0.0, 0.0, NUMERICAL_FAILURE
+                    return _ZERO, 0.0, 0.0, _ZERO, 0.0, 0.0, _ZERO, False, NUMERICAL_FAILURE
                 ih = yc / wronsk
-            return ih, sih, sil, kj, skh, skl, OK
+            return ih, sih, sil, kj, skh, skl, kj1, True, OK
 
         # Region 2: 0 < r <= 2.5, j <= 27 (covers the full small-argument disk uniformly).
         half = 0.5 * w
@@ -1004,11 +1134,16 @@ def _build(compile_fn):
             ih = i_series(v, mu, j, pref_i, _TERMS)
 
         kh = 0.0j
+        kh1 = _ZERO
+        has_k1 = False
         skh = skl = 0.0
         if want_k:
             k0, k1 = k_seeds(w, v, mu, even, log_half + odd)
             if j == 0:
                 kh = k0
+                if rw >= 2.0**-500:
+                    kh1 = k1
+                    has_k1 = True
             else:
                 if rw < 2.0**-500:
                     m_r, e_r = math.frexp(rw)
@@ -1039,7 +1174,7 @@ def _build(compile_fn):
                             skh, skl = dd_add(skh, skl, eh, el)
                     kh = kb
 
-        return ih, sih, sil, kh, skh, skl, OK
+        return ih, sih, sil, kh, skh, skl, kh1, has_k1, OK
 
     @compile_fn
     def need_ik(kind, mu, left, neg):
@@ -1077,7 +1212,7 @@ def _build(compile_fn):
                 value = -value
             return value, OK
 
-        ih, sih, sil, kh, skh, skl, st = eval_ik_scaled(
+        ih, sih, sil, kh, skh, skl, _, _, st = eval_ik_scaled(
             mu, j, w, rw, rho, wq, conj_w, want_i, want_k
         )
         if st != OK:
@@ -1164,6 +1299,20 @@ def _build(compile_fn):
         return va_n * fac, vb_n, shb_n, slb_n, True
 
     @compile_fn
+    def i_seed_top(j_hi, rho):
+        if j_hi >= 28 and 10.0 <= rho <= 1024.0:
+            r13 = rho ** (1.0 / 3.0)
+            j_clear = int(rho + 6.0 * r13 + 18.0)
+            if (
+                float(j_hi) >= rho - 4.0 * r13 - 4.0
+                and j_hi < j_clear
+                and (j_clear - j_hi) <= 128
+                and j_clear < 9007199254740992
+            ):
+                return j_clear
+        return j_hi
+
+    @compile_fn
     def fill_run(
         kind,
         mu,
@@ -1211,6 +1360,7 @@ def _build(compile_fn):
         req_tag = 0
         req_count = 0
         req_j0 = 0
+        req_j_target = 0
         req_wi = False
         req_wk = False
 
@@ -1245,19 +1395,24 @@ def _build(compile_fn):
                 req_tag = 0
                 req_count = 1
                 req_j0 = jt
+                req_j_target = jt
                 req_wi = want_i
                 req_wk = want_k
             elif mode == 1:
                 req_tag = 1
                 req_count = 2
                 req_j0 = j_start + t
+                req_j_target = req_j0
                 req_wi = False
                 req_wk = True
             elif mode == 2:
                 t_cur = count - 1 - step
+                j_hi = j_start + t_cur
+                j_seed = i_seed_top(j_hi, rho)
                 req_tag = 2
                 req_count = 2
-                req_j0 = j_start + t_cur - 1
+                req_j_target = j_hi
+                req_j0 = j_seed - 1
                 req_wi = True
                 req_wk = False
             else:
@@ -1270,13 +1425,18 @@ def _build(compile_fn):
                     if tlen == 1:
                         req_count = 1
                         req_j0 = j_start + a
+                        req_j_target = req_j0
                     else:
+                        j_hi = j_start + b - 1
+                        j_seed = i_seed_top(j_hi, rho)
                         req_count = 2
-                        req_j0 = j_start + b - 2
+                        req_j_target = j_hi
+                        req_j0 = j_seed - 1
                 elif cancel_retry:
                     req_tag = 5
                     req_count = 1
                     req_j0 = j_start + a + k
+                    req_j_target = req_j0
                     req_wi = want_i
                     req_wk = want_k
                 elif need_k_anchor:
@@ -1284,12 +1444,14 @@ def _build(compile_fn):
                     req_tag = 4
                     req_count = 2 if t_cur + 1 < count else 1
                     req_j0 = j_start + t_cur
+                    req_j_target = req_j0
                     req_wi = False
                     req_wk = True
                 else:
                     req_tag = 6
                     req_count = 0
                     req_j0 = 0
+                    req_j_target = 0
                     req_wi = False
                     req_wk = False
 
@@ -1297,7 +1459,7 @@ def _build(compile_fn):
             p_sih0 = p_sil0 = p_skh0 = p_skl0 = 0.0
             p_sih1 = p_sil1 = p_skh1 = p_skl1 = 0.0
             for r_idx in range(req_count):
-                r_ih, r_sih, r_sil, r_kh, r_skh, r_skl, r_st = eval_ik_scaled(
+                r_ih, r_sih, r_sil, r_kh, r_skh, r_skl, r_kh1, r_has_k1, r_st = eval_ik_scaled(
                     mu, req_j0 + r_idx, w, rw, rho, wq, conj_w, req_wi, req_wk
                 )
                 if r_st != OK:
@@ -1311,6 +1473,9 @@ def _build(compile_fn):
                         r_skh,
                         r_skl,
                     )
+                    if req_count == 2 and req_wk and not req_wi and r_has_k1:
+                        p_kh1, p_skh1, p_skl1 = r_kh1, r_skh, r_skl
+                        break
                 else:
                     p_ih1, p_sih1, p_sil1, p_kh1, p_skh1, p_skl1 = (
                         r_ih,
@@ -1344,6 +1509,11 @@ def _build(compile_fn):
                         p_skl1,
                     )
                 pa, pb, psh, psl, pair_ok = align_pair(a0, a0h, a0l, a1, a1h, a1l)
+                j_seed = req_j0 + 1
+                if req_wi and pair_ok and j_seed > req_j_target:
+                    for jj in range(j_seed - 1, req_j_target - 1, -1):
+                        ic = (2.0 * (float(jj) + mu) * inv) * pa + pb
+                        pa, pb, psh, psl = rescale_pair(ic, pa, psh, psl)
 
             if req_tag == 0:
                 jt = j_start + t

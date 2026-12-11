@@ -1,0 +1,50 @@
+{
+  "n_entries": 32768,
+  "n_orders": 32,
+  "nu_start": 0,
+  "repeats": 10,
+  "seed": 0,
+  "cpu_name": "AMD Ryzen 9 3950X 16-Core Processor",
+  "cpu_threads": 32,
+  "gpu_name": "NVIDIA GeForce RTX 4070 SUPER",
+  "python": "3.13.14",
+  "machine": "x86_64",
+  "backends": [
+    "scipy.special (CPU)",
+    "jax.scipy.special (CUDA)",
+    "numba-bessel (CPU)",
+    "numba-bessel (CUDA)"
+  ],
+  "versions": {
+    "numba_bessel": "1.3.0",
+    "scipy": "1.18.1",
+    "jax": "0.12.1",
+    "numba_cuda_mlir": "0.6.1"
+  },
+  "medians_ms": {
+    "J": {
+      "scipy.special (CPU)": 760.8969465000541,
+      "jax.scipy.special (CUDA)": 82.45076600007906,
+      "numba-bessel (CPU)": 41.54921549991286,
+      "numba-bessel (CUDA)": 37.29192600007991
+    },
+    "Y": {
+      "scipy.special (CPU)": 1896.4755709999963,
+      "jax.scipy.special (CUDA)": 147.99249499992584,
+      "numba-bessel (CPU)": 57.73463250011446,
+      "numba-bessel (CUDA)": 123.59788250000747
+    },
+    "I": {
+      "scipy.special (CPU)": 677.6953830000139,
+      "jax.scipy.special (CUDA)": 90.1726965000762,
+      "numba-bessel (CPU)": 38.083013000118626,
+      "numba-bessel (CUDA)": 31.47441450005317
+    },
+    "K": {
+      "scipy.special (CPU)": 928.1975994999812,
+      "jax.scipy.special (CUDA)": 169.3508394998844,
+      "numba-bessel (CPU)": 49.70795949998319,
+      "numba-bessel (CUDA)": 89.52403399996456
+    }
+  }
+}

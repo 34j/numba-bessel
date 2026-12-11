@@ -19,7 +19,7 @@ from a separate seed per family on both backends.
 
 Both CPU (`numba.njit`, NumPy, and CPU Array-API arrays) and CUDA GPU arrays
 (PyTorch CUDA, CuPy, or any CUDA Array-API array) execute through the exact
-same `bessel{j,y,i,k}(nu, z)` and `bessel{j,y,i,k}_all(nu, z, n_end)` entrypoints
+same `{j,y,i,k}v(nu, z)` and `{j,y,i,k}v_all(nu, z, n_end)` entrypoints
 over real orders $|\nu| < 2^{53}$ and all finite binary64 $z$.
 
 The tests use exact dyadic order and argument inputs and outward FLINT bounds

@@ -16,7 +16,8 @@ Every representable order $|\nu| < 2^{53}$ splits into an integer index
 $m = \operatorname{round}(\nu) \in (-2^{53}, 2^{53})$ and a reduced base order
 $\mu = \nu - m \in [-1/2, 1/2]$ (exact by Sterbenz's lemma on $|\nu| < 2^{52}$
 with $\mu = 0$ on $|\nu| \ge 2^{52}$). Phases modulo $2\pi$ and $\pi$ follow from
-$m \bmod 4$ and $\mu$:
+$m \bmod 4$ and $\mu$ (`full_phase` uses Sterbenz reduction around $\pm 1/2$ via
+$\sin(\pi(1/2 \mp \mu))$ so $\cos(\pi\mu)$ never loses digits near $|\mu| = 1/2$):
 
 $$
 e^{s i \pi \nu / 2} = e^{s i \pi \mu / 2}\, (s i)^{m \bmod 4},
@@ -120,10 +121,10 @@ All single-point evaluations work on normalized scaled pairs $(v, s_{\text{hi}},
 | **Origin** | $\|x\| = \|y\| = 0$ | Analytical: `SINGULAR` for $Y, K$ or negative noninteger $J, I$; `1+0j` at $\nu=0$, else `0j` |
 | **R1: Huge Argument $O(1)$** | $r_w \ge 2^{30},\; \beta^2/r_w < 2^{-45}$ | Leading (`terms=0`) Hankel carrier (`wq.imag`) + scaled Stokes term |
 | **R5A: Olver Debye (Large $r$)** | $j \ge 28,\; r_w > 2\beta$ | `cdd` Debye $\Delta(u)$, $u = \beta/w_q$; $\le 16$ $U_m(p)$ terms; Stokes continuation |
-| **R5B-i: Olver Airy Turning Point** | $j \ge 28,\; r_w \le 2\beta,\; \|W_{\text{tp}}\| < 24$ | Regular $\sigma$-series ($\|\sigma\|\le 0.15$) or branch-safe `cdd_cbrt` before squaring; `_AB_TAYLOR` or `_AIRY_A`/`U_m`; scaled `airy_scaled` (`k_integral_scaled` or 70-term `cdd` Maclaurin) |
+| **R5B-i: Olver Airy Turning Point** | $j \ge 28,\; r_w \le 2\beta,\; \|W_{\text{tp}}\| < 24$ | Regular $\sigma$-series ($\|\sigma\|\le 0.15$) or branch-safe `cdd_cbrt` before squaring; `_AB_TAYLOR` or `_AIRY_A`/`U_m`; `airy_scaled` ($\|Z\| \ge 9$ complex asymptotics `airy_asymp_sector`, $5.5 < \|Z\| < 9$ `k_integral_pair_scaled`, or $z^3$-recurrence `airy_maclaurin_dd`) |
 | **R5B-ii: Olver Debye (Small $r$)** | $j \ge 28,\; r_w \le 2\beta,\; \|W_{\text{tp}}\| \ge 24$ | Tiny-$r$ Stirling-Debye or `debye_sums` ($16$ terms) with branch-consistent $w_{\text{tp}}$ + Stokes |
 | **R4: Moderate-Order Hankel** | $\rho > 120,\; j \le 27$ | Conjugated first-quadrant scaled Hankel series ($\le 56$ terms) + Stokes for $\operatorname{Re} w_q < 40$ |
-| **R3: Intermediate Recurrence** | $2.5 < \rho \le 120,\; j \le 27$ | $(K_\mu, K_{\mu+1})$ via `k_integral_scaled` ($\rho \le 35$) or Hankel ($\rho > 35$) + upward $K$; Wronskian-normalized backward Miller $I_j$ when `want_i` |
+| **R3: Intermediate Recurrence** | $2.5 < \rho \le 120,\; j \le 27$ | $(K_\mu, K_{\mu+1})$ via `k_integral_pair_scaled` ($h = 0.20$, exact geometric left tail, $\rho \le 22$) or Hankel ($\rho > 22$) + upward $K$ reusing $(K_j, K_{j+1})$; Wronskian-normalized backward Miller $I_j$ when `want_i` |
 | **R2: Small-Argument Disk** | $0 < r \le 2.5,\; j \le 27$ | 48-term compensated Frobenius `i_series` + cancellation-free `k_seeds` + upward $K$; subnormal half-ULP tie preservation at $(\|\beta\| = 1, r_w < 2^{-1022})$ |
 
 `continue_value_scaled` combines the canonical $(I_\beta, s_I)$ and $(K_\beta, s_K)$ terms via Theorem 1 in `dd` log scale before `finalize_scaled` reconstructs Cartesian `complex128` via `math.ldexp`, reporting `RANGE_ERROR` on overflow, `NUMERICAL_FAILURE` on nonzero underflow, and forcing `im = 0.0` on $x > 0, y = 0$.
@@ -135,9 +136,9 @@ For sequences $\nu, \nu+1, \dots, \nu+n_{\text{end}}-1$:
 1. **Zero-crossing split:** If $\nu < 0$ and $\nu + n_{\text{end}} > 0$, `[0, n_end)` splits into a reflected negative run (computed at increasing reflected order $\beta = |\alpha|$ from right to left toward $\alpha = \nu$) and a positive run, keeping recurrences strictly on $\beta \ge 0$.
 2. **Short/extreme guard:** Sequences with length $\le 3$ or extreme radii ($r_w < 2^{-400}$ or $r_w > 2^{400}$) evaluate columns pointwise via the shared `eval_ik_scaled` core.
 3. **Three amortized paths via a single static call site (zero dynamic allocation):** To prevent CUDA-MLIR's aggressive inliner from duplicating the Olver/Airy/double-double engine across every seed, tile-anchor, re-anchor, and fallback site, `fill` calls `fill_run` once inside a 2-iteration loop and `fill_run` dispatches all paths around a single static `eval_ik_scaled` call site:
-   - **Path 1 (`want_k and not want_i`, right-half-plane `K`):** Anchors $(K_{j_0}, K_{j_0+1})$ once via `eval_ik_scaled` and steps **forward** with $2^{\pm 400}$ binary rescaling into `(skh, skl)`, re-anchoring every `_REANCHOR = 256` steps in the oscillatory regime ($\beta < 1.05\rho$).
-   - **Path 2 (`want_i and not want_k`, positive or negative-integer `J`/`I`, negative half-integer `Y`):** Anchors the top pair $(I_{\text{top}-1}, I_{\text{top}})$ once via `eval_ik_scaled` and marches **backward** $t = N-1 \to 0$ directly into `out[row, col]` in 1 pass using 2 scalar registers (no second normalization pass), re-anchoring every `256` steps while $\beta < 1.05\rho$.
-   - **Path 3 (`want_i and want_k`, general `Y`, left-half-plane `K`, negative noninteger `J`/`I`):** Processes sequences in fixed compile-time tiles of `_TILE = 64` using caller-supplied local buffers `(buf_i, buf_sh, buf_sl)`: sweeps backward $I$ per tile, carries forward $K$ across tiles (re-anchoring every `256` oscillatory steps), combines via `continue_value_scaled`, and recomputes any single severely cancelled column (`|val| < 1e-3 max(|ti|, |tk|)`) directly through the shared `eval_ik_scaled` engine.
+   - **Path 1 (`want_k and not want_i`, right-half-plane `K`):** Anchors $(K_{j_0}, K_{j_0+1})$ from a single `eval_ik_scaled` call via returned `(kh, kh1)` (skipping a second anchor call when `r_has_k1` holds) and steps **forward** with $2^{\pm 400}$ binary rescaling into `(skh, skl)`, re-anchoring every `_REANCHOR = 256` steps in the oscillatory regime ($\beta < 1.05\rho$).
+   - **Path 2 (`want_i and not want_k`, positive or negative-integer `J`/`I`, negative half-integer `Y`):** Anchors the top pair via `eval_ik_scaled` — using `i_seed_top` ($10 \le \rho \le 1024$, $j_{\text{hi}} \ge 28$) to overshoot the turning band by $\approx 6\rho^{1/3} + 18$ when `j_clear - j_hi <= 128` and warm up backward — and marches **backward** $t = N-1 \to 0$ directly into `out[row, col]` in 1 pass using 2 scalar registers (no second normalization pass), re-anchoring every `256` steps while $\beta < 1.05\rho$.
+   - **Path 3 (`want_i and want_k`, general `Y`, left-half-plane `K`, negative noninteger `J`/`I`):** Processes sequences in fixed compile-time tiles of `_TILE = 64` using caller-supplied local buffers `(buf_i, buf_sh, buf_sl)`: sweeps backward $I$ per tile (also using `i_seed_top` turning-point overshoot when cheaper than direct Airy), carries forward $K$ across tiles (reusing `(kh, kh1)` and re-anchoring every `256` oscillatory steps), combines via `continue_value_scaled`, and recomputes any single severely cancelled column (`|val| < 1e-3 max(|ti|, |tk|)`) directly through the shared `eval_ik_scaled` engine.
 
 ---
 
@@ -159,24 +160,24 @@ For sequences $\nu, \nu+1, \dots, \nu+n_{\text{end}}-1$:
 
 ### 4.1 Package Layout and Dynamic CPU/CUDA Dispatch
 
-Four modules under `src/numba_bessel/`:
+Five modules under `src/numba_bessel/` (`_constants.py`, `_kernels.py`, `_main.py`, `cli.py`, `__init__.py`):
 
 - **`_constants.py`**: family/status codes, recurrence tuning constants (`_TILE = 64`, `_REANCHOR = 256`, `_ORDER_LIMIT = 2.0**53`), `dd`/`cdd` constants, and lookup tables.
-- **`_kernels.py`**: parameterized `_build(compile_fn)` compiling identical `eval_one` and full-recurrence `fill` routines for both `numba.njit(fastmath=False)` and `numba_cuda_mlir.cuda.jit(device=True, fastmath=False)`. Kernels avoid `*args` unpacking (`ast.Starred`) and constant complex tuples in `co_consts` to satisfy CUDA-MLIR lowering constraints, funnel sequence anchors and fallbacks through one static `eval_ik_scaled` call site in `fill_run` (keeping post-inline GPU IR to a single engine copy), and use `cuda.local.array(_TILE, ...)` on GPU and `np.empty(_TILE, ...)` on CPU.
-- **`_main.py`**: unified user API (`besselj`, `bessely`, `besseli`, `besselk`, and `*_all`) with dynamic runtime dispatch:
-  - **Scalars:** call CPU `@njit` kernels (`_eval_cpu` / `_fill_cpu`) directly.
+- **`_kernels.py`**: parameterized `_build(compile_fn, *, cuda_libdevice=None)` compiling shared `eval_one` and full-recurrence `fill` routines for both `numba.njit(fastmath=False)` and `numba_cuda_mlir.cuda.jit(device=True, fastmath=False)`. When `cuda_libdevice` is provided on CUDA, `two_sum`, `two_prod`, `dd_add`, and `dd_mul` invoke `cuda.libdevice.{dadd_rn, dmul_rn, fma_rn}` so PTX emits explicit `.rn` instructions immune to `ptxas` DFMA contraction. Kernels avoid `*args` unpacking (`ast.Starred`) and constant complex tuples in `co_consts` to satisfy CUDA-MLIR lowering constraints, funnel sequence anchors and fallbacks through one static `eval_ik_scaled` call site in `fill_run` (keeping post-inline GPU IR to a single engine copy), and use `cuda.local.array(_TILE, ...)` on GPU and `np.empty(_TILE, ...)` on CPU.
+- **`_main.py`**: unified user API (`jv`, `yv`, `iv`, `kv`, `*_all`, plus derivatives `jvp`, `yvp`, `ivp`, `kvp`, and `*_all` up to `n=1`) with dynamic runtime dispatch:
+  - **Scalars:** call CPU `@njit` kernels (`_eval_cpu` / `_fill_cpu` and `_eval_deriv1_cpu` / `_fill_deriv1_cpu`) directly.
   - **Inside CPU `@njit(fastmath=False)`:** registered via `@overload(..., prefer_literal=True)` over literal `return_status=False/True`.
   - **Array-API arrays (CPU & CUDA):** via `array-api-compat` (`array_namespace`), inputs broadcast via `xp.broadcast_arrays`, flatten 1-D, and route either to parallel CPU `_batch_cpu` (`numba.prange`) or zero-copy CUDA via `cuda.as_cuda_array` into ONE lazily compiled 5-argument kernel `_bessel_cuda(kind, nu, z, out, status)` when arrays reside on CUDA (`"cuda"`/`"gpu"` device or `__cuda_array_interface__`). Both PyTorch CUDA / CuPy Array-API arrays and custom Array-API CUDA wrappers execute on GPU with zero host fallback.
-- **`__init__.py`**: exports the eight Bessel callables, five status codes (`OK = 0`, `OUT_OF_DOMAIN = 1`, `NUMERICAL_FAILURE = 2`, `RANGE_ERROR = 3`, `SINGULAR = 4`), and `__version__`.
+- **`__init__.py`**: exports the sixteen Bessel value/derivative callables (`{j,y,i,k}v`, `{j,y,i,k}v_all`, `{j,y,i,k}vp`, `{j,y,i,k}vp_all`), five status codes (`OK = 0`, `OUT_OF_DOMAIN = 1`, `NUMERICAL_FAILURE = 2`, `RANGE_ERROR = 3`, `SINGULAR = 4`), and `__version__`.
 
 ### 4.2 Return Value Contract
 
-- `bessel{j,y,i,k}(nu, z, *, return_status=False)` and `bessel{j,y,i,k}_all(nu, z, n_end, *, return_status=False)` return `values` by default (`complex` scalar or Array-API array matching input backend & device), filling failed entries with `nan+nanj`.
+- `{j,y,i,k}v(nu, z, *, return_status=False)`, `{j,y,i,k}v_all(nu, z, n_end, *, return_status=False)`, `{j,y,i,k}vp(nu, z, n=1, *, return_status=False)`, and `{j,y,i,k}vp_all(nu, z, n_end, n=1, *, return_status=False)` return `values` by default (`complex` scalar or Array-API array matching input backend & device), filling failed entries with `nan+nanj`. Derivative order `n` accepts `0` or `1` (`NotImplementedError` for `n > 1`, `ValueError` for `n < 0`, `TypeError` for non-integer `n`).
 - Setting `return_status=True` returns `(values, status)` with `int` or `int32` array status codes. Negative/noninteger `n_end` yields empty `(*shape, 0)` with `OUT_OF_DOMAIN`; `n_end` exceeding native allocation capacity raises `MemoryError`.
 
 ### 4.3 Empirical Qualification vs. FLINT 3.3.1
 
 All gates compare outputs against exact-dyadic `python-flint` / `FLINT` `acb` enclosures under the derivative-scaled complex budget $2^{-40}\max\bigl(|F|, |z F'| / (16\max(1, |z|))\bigr) + 2^{-1074}$ (full-range) and $2^{-40}\max(|F|, |z F'|/16)$ (bounded corpus) on both CPU (`@njit`, NumPy, CPU Array-API) and real GPU (`numba-cuda-mlir 0.6.1`, RTX 4070 SUPER, `NUMBA_BESSEL_REQUIRE_GPU=1`):
 
-- **Unified release suite (`NUMBA_BESSEL_SWEEP=1 NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s`):** 73 passed, 0 failed, 0 skipped in 328.62 s (`README.md` Sybil doctests, CPU & RTX 4070 SUPER suites, negative-order gates, recurrence-vs-pointwise parity, Array-API dispatch, 2048-row sweep, and `test_oracle.py`).
-- **Extended strict gate (`NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s tests/full_range_gate.py`):** 49 passed, 0 failed, 0 skipped in 258.87 s (large orders, turning angles, seams, 6-regime sweeps, range boundaries, 5000-column sequences, extreme underflow contracts, and turning-point Wronskians on CPU and RTX 4070 SUPER).
+- **Unified release suite (`NUMBA_BESSEL_SWEEP=1 NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s`):** 86 passed, 0 failed, 0 skipped in 428.35 s (`README.md` Sybil doctests, CLI/lazy-import checks, first-derivative `jvp`/`yvp`/`ivp`/`kvp` & `*_all` gates, CPU & RTX 4070 SUPER suites, negative-order gates, recurrence-vs-pointwise parity, Array-API dispatch, 2048-row sweep, and `test_oracle.py`).
+- **Extended strict gate (`NUMBA_BESSEL_REQUIRE_GPU=1 pytest -s tests/full_range_gate.py`):** 54 passed, 0 failed, 0 skipped in 311.00 s (large orders, turning angles, seams, 6-regime sweeps, range boundaries, 5000-column sequences, extreme underflow contracts, single-row 4096-order turning sequences, near-half-integer small-$|z|$ regression gate, and turning-point Wronskians on CPU and RTX 4070 SUPER).

@@ -250,7 +250,7 @@ EXPLICIT_CORPORA = (
     ids=[name for _, name, _ in EXPLICIT_CORPORA],
 )
 def test_cpu_explicit_full_range_gate(api, family, corpus, require_finite):
-    scalar = getattr(api, f"bessel{family.lower()}")
+    scalar = getattr(api, f"{family.lower()}v")
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -280,7 +280,7 @@ def test_cuda_explicit_full_range_gate(cuda_batch, family, corpus, require_finit
 def test_long_sequence_beyond_former_cap(api, gpu, family):
     nu, length = 0.3, 5000
     z = 5000.0 + 0j if family in {"J", "Y"} else 5000.0j
-    seq_fn = getattr(api, f"bessel{family.lower()}_all")
+    seq_fn = getattr(api, f"{family.lower()}v_all")
 
     @njit(fastmath=False)
     def run(nu_in, z_in, n_end):
@@ -334,7 +334,7 @@ def test_cuda_extreme_range_and_underflow_contracts(api, cuda_batch, family):
         ),
         "J": ((1.0, complex(tiny), NUMERICAL_FAILURE),),
     }
-    fn = getattr(api, f"bessel{family.lower()}")
+    fn = getattr(api, f"{family.lower()}v")
     for nu, z, expected_status in per_family[family]:
         cpu_val, cpu_st = fn(nu, z, return_status=True)
         reject(cpu_val, cpu_st, f"CPU {family} nu={nu} z={z}", expected=(expected_status,))
@@ -352,19 +352,19 @@ def test_large_order_turning_wronskians(api, gpu):
     )
     # CPU check
     for nu, z_jy, z_ik in cases:
-        ja, s1 = api.besselj(nu, z_jy, return_status=True)
-        jb, s2 = api.besselj(nu + 1.0, z_jy, return_status=True)
-        ya, s3 = api.bessely(nu, z_jy, return_status=True)
-        yb, s4 = api.bessely(nu + 1.0, z_jy, return_status=True)
+        ja, s1 = api.jv(nu, z_jy, return_status=True)
+        jb, s2 = api.jv(nu + 1.0, z_jy, return_status=True)
+        ya, s3 = api.yv(nu, z_jy, return_status=True)
+        yb, s4 = api.yv(nu + 1.0, z_jy, return_status=True)
         assert (s1, s2, s3, s4) == (OK, OK, OK, OK)
         w = ja * yb - jb * ya
         exp = -2.0 / (math.pi * z_jy)
         assert abs(w - exp) <= 1e-13 * abs(exp)
         if z_ik is not None:
-            ia, s5 = api.besseli(nu, z_ik, return_status=True)
-            ib, s6 = api.besseli(nu + 1.0, z_ik, return_status=True)
-            ka, s7 = api.besselk(nu, z_ik, return_status=True)
-            kb, s8 = api.besselk(nu + 1.0, z_ik, return_status=True)
+            ia, s5 = api.iv(nu, z_ik, return_status=True)
+            ib, s6 = api.iv(nu + 1.0, z_ik, return_status=True)
+            ka, s7 = api.kv(nu, z_ik, return_status=True)
+            kb, s8 = api.kv(nu + 1.0, z_ik, return_status=True)
             assert (s5, s6, s7, s8) == (OK, OK, OK, OK)
             wik = ia * kb + ib * ka
             eik = 1.0 / z_ik
@@ -375,9 +375,9 @@ def test_large_order_turning_wronskians(api, gpu):
     for nu, z_jy, z_ik in cases:
         nu_d = cuda_array_cls(cuda.to_device(np.array([nu], dtype=np.float64)))
         z_d = cuda_array_cls(cuda.to_device(np.array([z_jy], dtype=np.complex128)))
-        out_j, st_j = api.besselj_all(nu_d, z_d, 2, return_status=True)
+        out_j, st_j = api.jv_all(nu_d, z_d, 2, return_status=True)
         assert st_j.to_host()[0] == OK
-        out_y, st_y = api.bessely_all(nu_d, z_d, 2, return_status=True)
+        out_y, st_y = api.yv_all(nu_d, z_d, 2, return_status=True)
         assert st_y.to_host()[0] == OK
         jv = out_j.to_host()[0]
         yv = out_y.to_host()[0]
@@ -386,12 +386,124 @@ def test_large_order_turning_wronskians(api, gpu):
         assert abs(w - exp) <= 1e-13 * abs(exp)
         if z_ik is not None:
             zik_d = cuda_array_cls(cuda.to_device(np.array([z_ik], dtype=np.complex128)))
-            out_i, st_i = api.besseli_all(nu_d, zik_d, 2, return_status=True)
+            out_i, st_i = api.iv_all(nu_d, zik_d, 2, return_status=True)
             assert st_i.to_host()[0] == OK
-            out_k, st_k = api.besselk_all(nu_d, zik_d, 2, return_status=True)
+            out_k, st_k = api.kv_all(nu_d, zik_d, 2, return_status=True)
             assert st_k.to_host()[0] == OK
             iv = out_i.to_host()[0]
             kv = out_k.to_host()[0]
             wik = iv[0] * kv[1] + iv[1] * kv[0]
             eik = 1.0 / z_ik
             assert abs(wik - eik) <= 1e-13 * abs(eik)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_extreme_turning_and_single_row_sequences(api, gpu, family):
+    seq_fn = getattr(api, f"{family.lower()}v_all")
+    cuda, cuda_array_cls = gpu
+
+    specs = (
+        (0.0, 32, 20.0 + 0.0j if family in {"J", "Y"} else 20.0j, tuple(range(32))),
+        (0.0, 32, 14.0 - 14.0j, tuple(range(32))),
+        (
+            0.25,
+            128,
+            100.0 + 0.0j if family in {"J", "Y"} else 100.0j,
+            (0, 1, 27, 28, 31, 63, 64, 95, 99, 100, 101, 127),
+        ),
+        (
+            -0.35,
+            128,
+            -85.0 - 0.0j,
+            (0, 1, 27, 28, 31, 63, 64, 84, 85, 86, 127),
+        ),
+        (
+            0.0,
+            4096,
+            4096.0 + 0.0j if family in {"J", "Y"} else 4096.0j,
+            (0, 1, 27, 28, 31, 63, 64, 255, 256, 1024, 2795, 2859, 3120, 4095),
+        ),
+    )
+
+    for nu, length, z, sampled in specs:
+        cpu_vals, cpu_st = seq_fn(nu, z, length, return_status=True)
+        assert cpu_st == OK
+        nu_d = cuda_array_cls(cuda.to_device(np.array([nu], dtype=np.float64)))
+        z_d = cuda_array_cls(cuda.to_device(np.array([z], dtype=np.complex128)))
+        gpu_out, gpu_st_d = seq_fn(nu_d, z_d, length, return_status=True)
+        gpu_st = int(gpu_st_d.to_host()[0])
+        gpu_vals = gpu_out.to_host()[0]
+        assert gpu_st == OK
+        env = np.maximum(np.abs(cpu_vals), 1e-300)
+        if length > 1:
+            env[1:] = np.maximum(env[1:], np.abs(cpu_vals[:-1]))
+            env[:-1] = np.maximum(env[:-1], np.abs(cpu_vals[1:]))
+        rel = np.max(np.abs(cpu_vals - gpu_vals) / env)
+        assert rel < 1e-12
+        score(
+            "CPU extreme turning sequence",
+            family,
+            ((Case(nu, idx, z, "turning seq"), cpu_vals[idx], cpu_st) for idx in sampled),
+            full_range=True,
+        )
+        score(
+            "CUDA-MLIR extreme turning sequence",
+            family,
+            ((Case(nu, idx, z, "turning seq"), gpu_vals[idx], gpu_st) for idx in sampled),
+            full_range=True,
+        )
+
+    for z_ext in (1e-200 + 1e-200j, 1e200 + 1e200j):
+        cpu_vals, cpu_st = seq_fn(0.25, z_ext, 8, return_status=True)
+        nu_d = cuda_array_cls(cuda.to_device(np.array([0.25], dtype=np.float64)))
+        z_d = cuda_array_cls(cuda.to_device(np.array([z_ext], dtype=np.complex128)))
+        gpu_out, gpu_st_d = seq_fn(nu_d, z_d, 8, return_status=True)
+        gpu_vals = gpu_out.to_host()[0]
+        gpu_st = int(gpu_st_d.to_host()[0])
+        assert gpu_st == cpu_st
+        if cpu_st == OK:
+            rel = np.max(np.abs(cpu_vals - gpu_vals) / np.maximum(np.abs(cpu_vals), 1e-300))
+            assert rel < 1e-12
+            score(
+                "Extreme arg sequence",
+                family,
+                (
+                    (Case(0.25, idx, z_ext, "extreme z seq"), gpu_vals[idx], gpu_st)
+                    for idx in range(8)
+                ),
+                full_range=True,
+            )
+        else:
+            assert np.isnan(gpu_vals.real).all() and np.isnan(gpu_vals.imag).all()
+
+
+def test_near_half_integer_small_z_gate(api, gpu):
+    cuda, cuda_array_cls = gpu
+    near_orders = (
+        -0.5 - 1e-15,
+        -0.5 + 1e-15,
+        -1.5 - 1e-15,
+        -1.5 + 1e-15,
+        0.5 - 1e-15,
+        0.5 + 1e-15,
+    )
+    small_zs = (
+        1e-300 + 0.0j,
+        1e-100 + 1e-100j,
+        complex(-1e-300, 0.0),
+        complex(-1e-300, -0.0),
+    )
+    cases = tuple(
+        Case(nu, 0, z, "near half-int small z")
+        for nu in near_orders
+        for z in small_zs
+        if output_kind("Y", nu, 0, z) != "undecided"
+    )
+    cpu_rows = ((c, *api.yv(c.nu, c.z, return_status=True)) for c in cases)
+    score("CPU near half-integer small z", "Y", cpu_rows, full_range=True)
+
+    dnu = cuda_array_cls(cuda.to_device(np.array([c.nu for c in cases], dtype=np.float64)))
+    dz = cuda_array_cls(cuda.to_device(np.array([c.z for c in cases], dtype=np.complex128)))
+    gpu_vals, gpu_st = api.yv(dnu, dz, return_status=True)
+    gpu_rows = zip(cases, gpu_vals.to_host(), gpu_st.to_host(), strict=True)
+    score("CUDA-MLIR near half-integer small z", "Y", gpu_rows, full_range=True)

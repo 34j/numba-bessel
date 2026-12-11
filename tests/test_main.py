@@ -122,7 +122,7 @@ def test_cpu_input_bits():
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_scalar_gate(api, family):
-    scalar = getattr(api, f"bessel{family.lower()}")
+    scalar = getattr(api, f"{family.lower()}v")
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -153,7 +153,7 @@ def test_cpu_scalar_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_negative_order_gate(api, family):
-    scalar = getattr(api, f"bessel{family.lower()}")
+    scalar = getattr(api, f"{family.lower()}v")
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -166,7 +166,7 @@ def test_cpu_negative_order_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_full_range_gate(api, family):
-    scalar = getattr(api, f"bessel{family.lower()}")
+    scalar = getattr(api, f"{family.lower()}v")
 
     @njit(fastmath=False)
     def run(nu, z):
@@ -179,7 +179,7 @@ def test_cpu_full_range_gate(api, family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_sequence_gate(api, family):
-    sequence = getattr(api, f"bessel{family.lower()}_all")
+    sequence = getattr(api, f"{family.lower()}v_all")
 
     @njit(fastmath=False)
     def run(nu, z, n_end):
@@ -221,7 +221,7 @@ def full_range_sequence_rows(family, run):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_full_range_sequences(api, family):
-    sequence = getattr(api, f"bessel{family.lower()}_all")
+    sequence = getattr(api, f"{family.lower()}v_all")
 
     @njit(fastmath=False)
     def run(nu, z, length):
@@ -256,8 +256,8 @@ def _recurrence_specs(family):
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cpu_recurrence_matches_pointwise(api, family):
-    scalar = getattr(api, f"bessel{family.lower()}")
-    seq_fn = getattr(api, f"bessel{family.lower()}_all")
+    scalar = getattr(api, f"{family.lower()}v")
+    seq_fn = getattr(api, f"{family.lower()}v_all")
     rows = []
     for nu, z, length in _recurrence_specs(family):
         seq, st = seq_fn(nu, z, length, return_status=True)
@@ -334,10 +334,10 @@ _cpu_ns = SimpleNamespace(
 
 def test_cpu_array_api_dispatch(api):
     # Direct Python scalar contract including negative real orders
-    assert api.besselj(-3.3, 1.0 + 0.5j) == api.besselj(-3.3, 1.0 + 0.5j, return_status=True)[0]
-    assert np.isnan(api.besselj(2.0**53, 1.0 + 0.5j))
-    assert api.besselj(2.0**53, 1.0 + 0.5j, return_status=True)[1] == api.OUT_OF_DOMAIN
-    assert api.besselj(True, 1.0 + 0j, return_status=True)[1] == api.OUT_OF_DOMAIN
+    assert api.jv(-3.3, 1.0 + 0.5j) == api.jv(-3.3, 1.0 + 0.5j, return_status=True)[0]
+    assert np.isnan(api.jv(2.0**53, 1.0 + 0.5j))
+    assert api.jv(2.0**53, 1.0 + 0.5j, return_status=True)[1] == api.OUT_OF_DOMAIN
+    assert api.jv(True, 1.0 + 0j, return_status=True)[1] == api.OUT_OF_DOMAIN
 
     # NumPy 2-D broadcasting, scalar+array mixing, cut lips, bad orders
     nu = np.array([[3.3], [-3.5], [2.0**53]], dtype=np.float64)
@@ -345,7 +345,7 @@ def test_cpu_array_api_dispatch(api):
         [[1.2 + 0.4j, complex(-2.0, 0.0), complex(-2.0, -0.0)]],
         dtype=np.complex128,
     )
-    vals, st = api.besselj(nu, z, return_status=True)
+    vals, st = api.jv(nu, z, return_status=True)
     assert isinstance(vals, np.ndarray) and vals.shape == (3, 3) and st.shape == (3, 3)
     assert np.array_equal(st[:2], np.zeros((2, 3), dtype=np.int32))
     assert np.array_equal(st[2], np.full(3, api.OUT_OF_DOMAIN, dtype=np.int32))
@@ -353,26 +353,26 @@ def test_cpu_array_api_dispatch(api):
     assert vals[0, 1].imag * vals[0, 2].imag < 0.0
 
     # Sequence shapes, origin negative integer/non-integer, n_end=0, empty batches, MemoryError
-    seq, seq_st = api.besselk_all(-2.5, np.array([1.5 + 0.2j, 0.0 + 0j]), 6, return_status=True)
+    seq, seq_st = api.kv_all(-2.5, np.array([1.5 + 0.2j, 0.0 + 0j]), 6, return_status=True)
     assert seq.shape == (2, 6) and seq_st[0] == api.OK and seq_st[1] == api.SINGULAR
     assert np.isnan(seq[1]).all()
-    zcross, zst = api.besseli_all(-2.0, 0.0j, 5, return_status=True)
+    zcross, zst = api.iv_all(-2.0, 0.0j, 5, return_status=True)
     assert zst == api.OK and np.array_equal(zcross, np.array([0j, 0j, 1 + 0j, 0j, 0j]))
-    assert api.besselk_all(0.3, np.array([0.0 + 0j]), 0, return_status=True)[1][0] == api.OK
-    bad_seq, bad_st = api.besselj_all(0.3, z[0], -1, return_status=True)
+    assert api.kv_all(0.3, np.array([0.0 + 0j]), 0, return_status=True)[1][0] == api.OK
+    bad_seq, bad_st = api.jv_all(0.3, z[0], -1, return_status=True)
     assert bad_seq.shape == (3, 0) and np.all(bad_st == api.OUT_OF_DOMAIN)
-    empty_out, empty_st = api.besselj(0.3, np.empty(0, dtype=np.complex128), return_status=True)
+    empty_out, empty_st = api.jv(0.3, np.empty(0, dtype=np.complex128), return_status=True)
     assert empty_out.shape == (0,) and empty_st.shape == (0,)
     with pytest.raises(MemoryError):
-        api.besselj_all(0.3, 1.0 + 0j, 2**62)
+        api.jv_all(0.3, 1.0 + 0j, 2**62)
 
     # Custom Array-API CPU wrapper preserves namespace return type
     wrap_nu = _CpuArray(nu[:2])
     wrap_z = _CpuArray(z)
-    wrap_val, wrap_st = api.besselj(wrap_nu, wrap_z, return_status=True)
+    wrap_val, wrap_st = api.jv(wrap_nu, wrap_z, return_status=True)
     assert isinstance(wrap_val, _CpuArray) and isinstance(wrap_st, _CpuArray)
     assert wrap_val.shape == (2, 3) and np.all(wrap_st._data == api.OK)
-    assert np.array_equal(wrap_val._data, api.besselj(nu[:2], z))
+    assert np.array_equal(wrap_val._data, api.jv(nu[:2], z))
 
 
 def _make_cuda_array_type(cuda):
@@ -483,8 +483,8 @@ def gpu():
 @pytest.fixture
 def cuda_batch(gpu, api, family):
     cuda, cuda_array_cls = gpu
-    single_fn = getattr(api, f"bessel{family.lower()}")
-    seq_fn = getattr(api, f"bessel{family.lower()}_all")
+    single_fn = getattr(api, f"{family.lower()}v")
+    seq_fn = getattr(api, f"{family.lower()}v_all")
 
     def batch(cases, width=None):
         nu, z = inputs(cases)
@@ -518,7 +518,7 @@ def test_cuda_gate(gpu, api, cuda_batch, family):
 
     # Verify return_status=False returns GPU array directly without status tuple.
     nu, z = inputs(REJECTED[:4])
-    seq_fn = getattr(api, f"bessel{family.lower()}_all")
+    seq_fn = getattr(api, f"{family.lower()}v_all")
     only_d = seq_fn(cuda_array_cls(cuda.to_device(nu)), cuda_array_cls(cuda.to_device(z)), 4)
     assert isinstance(only_d, cuda_array_cls)
     only_host = only_d.to_host()
@@ -560,8 +560,8 @@ def test_cuda_full_range_sequences(cuda_batch, family):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_cuda_recurrence_matches_pointwise(gpu, api, family):
     cuda, cuda_array_cls = gpu
-    seq_fn = getattr(api, f"bessel{family.lower()}_all")
-    cpu_scalar = getattr(api, f"bessel{family.lower()}")
+    seq_fn = getattr(api, f"{family.lower()}v_all")
+    cpu_scalar = getattr(api, f"{family.lower()}v")
     rows = []
     for nu, z, length in _recurrence_specs(family):
         dnu = cuda_array_cls(cuda.to_device(np.array([nu], dtype=np.float64)))
@@ -589,7 +589,7 @@ def test_cuda_array_api_dispatch(gpu, api):
         dtype=np.complex128,
     )
 
-    out_gpu, st_gpu = api.besselj(
+    out_gpu, st_gpu = api.jv(
         cuda_array_cls(cuda.to_device(nu_np)),
         cuda_array_cls(cuda.to_device(z_np)),
         return_status=True,
@@ -597,7 +597,7 @@ def test_cuda_array_api_dispatch(gpu, api):
     assert isinstance(out_gpu, cuda_array_cls) and isinstance(st_gpu, cuda_array_cls)
     assert out_gpu.device == "cuda:0" and out_gpu.shape == (2, 3)
 
-    out_cpu, st_cpu = api.besselj(nu_np, z_np, return_status=True)
+    out_cpu, st_cpu = api.jv(nu_np, z_np, return_status=True)
     out_gpu_h = out_gpu.to_host()
     assert np.array_equal(st_gpu.to_host(), st_cpu)
     assert np.max(np.abs(out_gpu_h - out_cpu)) < 1e-14
@@ -605,23 +605,23 @@ def test_cuda_array_api_dispatch(gpu, api):
     assert out_gpu_h[1, 1].imag * out_gpu_h[1, 2].imag < 0.0
 
     # Mixed scalar nu + CUDA array z and negative-order sequence crossing zero
-    seq_gpu = api.besselj_all(-2.3, cuda_array_cls(cuda.to_device(z_np[0])), 8)
+    seq_gpu = api.jv_all(-2.3, cuda_array_cls(cuda.to_device(z_np[0])), 8)
     assert isinstance(seq_gpu, cuda_array_cls) and seq_gpu.shape == (3, 8)
-    seq_cpu = api.besselj_all(-2.3, z_np[0], 8)
+    seq_cpu = api.jv_all(-2.3, z_np[0], 8)
     assert np.max(np.abs(seq_gpu.to_host() - seq_cpu)) < 1e-14
 
     # Out-of-domain order and negative n_end on CUDA
-    bad_gpu, bad_st = api.besselj(
+    bad_gpu, bad_st = api.jv(
         cuda_array_cls(cuda.to_device(np.array([2.0**53], dtype=np.float64))),
         1.0 + 0.5j,
         return_status=True,
     )
     assert bad_st.to_host()[0] == api.OUT_OF_DOMAIN
     assert np.isnan(bad_gpu.to_host()).all()
-    assert api.besselj_all(0.3, cuda_array_cls(cuda.to_device(z_np[0])), -1).shape == (3, 0)
+    assert api.jv_all(0.3, cuda_array_cls(cuda.to_device(z_np[0])), -1).shape == (3, 0)
 
     # Non-Array-API objects and mixed namespaces reject cleanly
     with pytest.raises(TypeError):
-        api.besselj(nu_np, cuda_array_cls(cuda.to_device(z_np)))
+        api.jv(nu_np, cuda_array_cls(cuda.to_device(z_np)))
     with pytest.raises(TypeError):
-        api.besselj(cuda.to_device(nu_np), cuda.to_device(z_np))
+        api.jv(cuda.to_device(nu_np), cuda.to_device(z_np))
