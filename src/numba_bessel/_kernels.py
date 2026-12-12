@@ -1292,9 +1292,9 @@ def _build(compile_fn, *, cuda_libdevice=None):
         )
 
     @compile_fn
-    def fail(out, row, status):
-        for col in range(out.shape[1]):
-            out[row, col] = _NAN
+    def fail(out, status):
+        for col in range(out.shape[0]):
+            out[col] = _NAN
         return status
 
     @compile_fn
@@ -1355,7 +1355,6 @@ def _build(compile_fn, *, cuda_libdevice=None):
         x,
         y,
         out,
-        row,
         buf_i,
         buf_sh,
         buf_sl,
@@ -1404,7 +1403,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     away = (kind == I) == (y == 0.0)
                     sub = (units // 2 + int(away and units % 2 != 0)) * _MIN_SUBNORMAL
                     if sub == 0.0:
-                        return fail(out, row, NUMERICAL_FAILURE)
+                        return fail(out, NUMERICAL_FAILURE)
                     val_sub = (
                         complex(math.copysign(sub, x), 0.0)
                         if y == 0.0
@@ -1412,7 +1411,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     )
                     if neg and kind == J:
                         val_sub = -val_sub
-                    out[row, col_start + col_step * t] = val_sub
+                    out[col_start + col_step * t] = val_sub
                     t += 1
                     continue
                 req_tag = 0
@@ -1486,7 +1485,7 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     mu, req_j0 + r_idx, w, rw, rho, wq, conj_w, req_wi, req_wk
                 )
                 if r_st != OK:
-                    return fail(out, row, r_st)
+                    return fail(out, r_st)
                 if r_idx == 0:
                     p_ih0, p_sih0, p_sil0, p_kh0, p_skh0, p_skl0 = (
                         r_ih,
@@ -1557,8 +1556,8 @@ def _build(compile_fn, *, cuda_libdevice=None):
                 )
                 val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
-                    return fail(out, row, st_f)
-                out[row, col_start + col_step * t] = val
+                    return fail(out, st_f)
+                out[col_start + col_step * t] = val
                 t += 1
                 continue
             if req_tag == 1:
@@ -1586,8 +1585,8 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     )
                     val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                     if st_f != OK:
-                        return fail(out, row, st_f)
-                    out[row, col_start + col_step * t] = val
+                        return fail(out, st_f)
+                    out[col_start + col_step * t] = val
                     if t + 1 < count:
                         kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
                         ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
@@ -1628,8 +1627,8 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     )
                     val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                     if st_f != OK:
-                        return fail(out, row, st_f)
-                    out[row, col_start + col_step * t_cur] = val
+                        return fail(out, st_f)
+                    out[col_start + col_step * t_cur] = val
                     if t_cur > 1:
                         ic = (2.0 * (float(jt - 1) + mu) * inv) * ia + ib
                         ia, ib, sih, sil = rescale_pair(ic, ia, sih, sil)
@@ -1710,8 +1709,8 @@ def _build(compile_fn, *, cuda_libdevice=None):
                 )
                 val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
-                    return fail(out, row, st_f)
-                out[row, col_start + col_step * t_cur] = val
+                    return fail(out, st_f)
+                out[col_start + col_step * t_cur] = val
                 if t_cur + 1 < count:
                     kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
                     ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
@@ -1750,8 +1749,8 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     break
                 val, st_f = finalize_scaled(kind, val_s, sh_s, sl_s, x, y)
                 if st_f != OK:
-                    return fail(out, row, st_f)
-                out[row, col_start + col_step * t_cur] = val
+                    return fail(out, st_f)
+                out[col_start + col_step * t_cur] = val
                 if t_cur + 1 < count:
                     kbn = ka + (2.0 * (float(jt + 1) + mu) * inv) * kb
                     ka, kb, skh, skl = rescale_pair(kb, kbn, skh, skl)
@@ -1771,10 +1770,10 @@ def _build(compile_fn, *, cuda_libdevice=None):
                     return OK
 
     @compile_fn
-    def fill(kind, nu, z, out, row, buf_i, buf_sh, buf_sl):
+    def fill(kind, nu, z, out, buf_i, buf_sh, buf_sl):
         nu = np.float64(nu)
         x, y = np.float64(z.real), np.float64(z.imag)
-        n_out = out.shape[1]
+        n_out = out.shape[0]
         r = max(abs(x), abs(y))
         if (
             (kind < J or kind > H2)
@@ -1782,19 +1781,19 @@ def _build(compile_fn, *, cuda_libdevice=None):
             or not math.isfinite(x)
             or not math.isfinite(y)
         ):
-            return fail(out, row, OUT_OF_DOMAIN)
+            return fail(out, OUT_OF_DOMAIN)
         if n_out == 0:
             return OK
         m0 = int(round(nu))  # noqa: RUF046 (Numba returns float64)
         mu0 = nu - float(m0)
         if n_out - 1 >= 9007199254740992 - m0:
-            return fail(out, row, OUT_OF_DOMAIN)
+            return fail(out, OUT_OF_DOMAIN)
         if r == 0.0:
             neg0 = m0 < 0 or (m0 == 0 and mu0 < 0.0)
             if kind == K or kind == Y or kind == H1 or kind == H2 or (neg0 and mu0 != 0.0):
-                return fail(out, row, SINGULAR)
+                return fail(out, SINGULAR)
             for col in range(n_out):
-                out[row, col] = complex(1.0 if mu0 == 0.0 and m0 + col == 0 else 0.0, 0.0)
+                out[col] = complex(1.0 if mu0 == 0.0 and m0 + col == 0 else 0.0, 0.0)
             return OK
 
         left = x < 0.0
@@ -1859,7 +1858,6 @@ def _build(compile_fn, *, cuda_libdevice=None):
                 x,
                 y,
                 out,
-                row,
                 buf_i,
                 buf_sh,
                 buf_sl,
@@ -1868,4 +1866,59 @@ def _build(compile_fn, *, cuda_libdevice=None):
                 return st_run
         return OK
 
-    return eval_one, fill
+    @compile_fn
+    def combine_deriv1(kind, a, b, x, y):
+        ha = 0.5 * a
+        hb = 0.5 * b
+        if kind == I:
+            val = ha + hb
+        elif kind == K:
+            val = -ha - hb
+        else:
+            val = ha - hb
+        if kind < H1 and x > 0.0 and y == 0.0:
+            val = complex(val.real, 0.0)
+        if not (math.isfinite(val.real) and math.isfinite(val.imag)):
+            return _NAN, RANGE_ERROR
+        return val, OK
+
+    @compile_fn
+    def combine_deriv1_pair(kind, vm, stm, vp, stp, x, y):
+        small_z = max(abs(x), abs(y)) <= 2.5
+        if (
+            stm == OK
+            and stp == NUMERICAL_FAILURE
+            and small_z
+            and max(abs(vm.real), abs(vm.imag)) >= 2.0**-900
+        ):
+            vp = 0.0j
+            stp = OK
+        elif (
+            stp == OK
+            and stm == NUMERICAL_FAILURE
+            and small_z
+            and max(abs(vp.real), abs(vp.imag)) >= 2.0**-900
+        ):
+            vm = 0.0j
+            stm = OK
+        if stm != OK:
+            return _NAN, stm
+        if stp != OK:
+            return _NAN, stp
+        return combine_deriv1(kind, vm, vp, x, y)
+
+    @compile_fn
+    def eval_deriv1(kind, nu, z):
+        vm = 0.0j
+        stm = OK
+        vp = 0.0j
+        stp = OK
+        for side in range(2):
+            v, st = eval_one(kind, nu - 1.0 + 2.0 * float(side), z)
+            if side == 0:
+                vm, stm = v, st
+            else:
+                vp, stp = v, st
+        return combine_deriv1_pair(kind, vm, stm, vp, stp, z.real, z.imag)
+
+    return eval_one, fill, combine_deriv1, combine_deriv1_pair, eval_deriv1

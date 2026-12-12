@@ -48,6 +48,7 @@ urls.Changelog = "https://github.com/34j/numba-bessel/blob/main/CHANGELOG.md"
 urls.documentation = "https://numba-bessel.readthedocs.io"
 urls.repository = "https://github.com/34j/numba-bessel"
 scripts.numba-bessel = "numba_bessel.cli:app"
+entry-points.numba_cuda_mlir_extensions.init = "numba_bessel._cuda:register_cuda"
 
 [dependency-groups]
 dev = [
@@ -64,6 +65,7 @@ docs = [
 
 [tool.ruff]
 extend = ".venv/ruff.toml"
+lint.extend-per-file-ignores."src/numba_bessel/_cuda.py" = [ "ANN", "DOC201", "FBT", "PLR1714", "RUF069", "SIM109" ]
 # Numba specializes these callables from runtime signatures. Exact float
 # equality checks deliberately detect representable boundary cases.
 lint.extend-per-file-ignores."src/numba_bessel/_kernels.py" = [ "ANN", "DOC201", "FBT", "PLR1714", "RUF069", "SIM109" ]

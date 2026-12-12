@@ -1,5 +1,7 @@
 import math
+from contextlib import suppress
 from importlib import import_module
+from importlib.util import find_spec
 from typing import Any, cast
 
 import numpy as np
@@ -17,7 +19,6 @@ from ._constants import (
     NUMERICAL_FAILURE,
     OK,
     OUT_OF_DOMAIN,
-    RANGE_ERROR,
     I,
     J,
     K,
@@ -27,10 +28,12 @@ from ._kernels import _build, _native_offset, _register_offset
 
 _register_offset(overload, types)
 
-_eval_cpu, _fill_cpu = _build(njit(fastmath=False))
+_eval_cpu, _fill_cpu, _combine_deriv1_cpu, _combine_deriv1_pair_cpu, _eval_deriv1_cpu = _build(
+    njit(fastmath=False)
+)
 
 
-@njit(fastmath=False, parallel=True)
+@njit(fastmath=False, parallel=True, cache=True)
 def _batch_cpu(kind, nu, z, out, status) -> None:
     tile = _TILE if out.shape[1] > 3 else 1
     for row in prange(out.shape[0]):
@@ -39,125 +42,11 @@ def _batch_cpu(kind, nu, z, out, status) -> None:
         buf_sl = np.empty(tile, np.float64)
         nu_i = nu[0] if nu.shape[0] == 1 else nu[row]
         z_i = z[0] if z.shape[0] == 1 else z[row]
-        status[row] = _fill_cpu(kind, nu_i, z_i, out, row, buf_i, buf_sh, buf_sl)
+        status[row] = _fill_cpu(kind, nu_i, z_i, out[row], buf_i, buf_sh, buf_sl)
 
 
-_CUDA_CACHE: list[tuple[Any, Any]] = []
-
-
-def _get_cuda() -> tuple[Any, Any]:
-    if _CUDA_CACHE:
-        return _CUDA_CACHE[0]
-
-    cuda = cast("Any", import_module("numba_cuda_mlir.cuda"))
-    _, fill_cuda = _build(cuda.jit(device=True, fastmath=False), cuda_libdevice=cuda.libdevice)
-
-    @cuda.jit(fastmath=False)
-    def _bessel_cuda(kind, nu, z, out, status) -> None:
-        row = cuda.grid(1)
-        if row < out.shape[0]:
-            buf_i = cuda.local.array(_TILE, np.complex128)
-            buf_sh = cuda.local.array(_TILE, np.float64)
-            buf_sl = cuda.local.array(_TILE, np.float64)
-            nu_i = nu[0] if nu.shape[0] == 1 else nu[row]
-            z_i = z[0] if z.shape[0] == 1 else z[row]
-            status[row] = fill_cuda(kind, nu_i, z_i, out, row, buf_i, buf_sh, buf_sl)
-
-    _CUDA_CACHE.append((cuda, _bessel_cuda))
-    return _CUDA_CACHE[0]
-
-
-_CUDA_DERIV_CACHE: list[tuple[Any, Any, Any]] = []
-
-
-def _get_cuda_deriv() -> tuple[Any, Any, Any]:
-    if _CUDA_DERIV_CACHE:
-        return _CUDA_DERIV_CACHE[0]
-
-    cuda = cast("Any", import_module("numba_cuda_mlir.cuda"))
-
-    @cuda.jit(device=True, fastmath=False)
-    def _combine_deriv1_device(kind, a, b, zx, zy):
-        ha = 0.5 * a
-        hb = 0.5 * b
-        if kind == I:
-            val = ha + hb
-        elif kind == K:
-            val = -ha - hb
-        else:
-            val = ha - hb
-        vr, vi = val.real, val.imag
-        if kind < H1 and zx > 0.0 and zy == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
-            vi = 0.0
-        if not (math.isfinite(vr) and math.isfinite(vi)):
-            return _NAN, False
-        return complex(vr, vi), True
-
-    @cuda.jit(fastmath=False)
-    def _shift_nu_cuda(src, dst, delta) -> None:
-        row = cuda.grid(1)
-        if row < dst.size:
-            dst[row] = src[row] + delta
-
-    @cuda.jit(fastmath=False)
-    def _combine_deriv1_pair_cuda(kind, z, tmp_m, st_m, tmp_p, st_p, out, status) -> None:
-        row = cuda.grid(1)
-        if row < out.shape[0]:
-            z_i = z[0] if z.shape[0] == 1 else z[row]
-            zx, zy = z_i.real, z_i.imag
-            small_z = max(abs(zx), abs(zy)) <= 2.5
-            vm = tmp_m[row, 0]
-            stm = st_m[row]
-            vp = tmp_p[row, 0]
-            stp = st_p[row]
-            if (
-                stm == OK
-                and stp == NUMERICAL_FAILURE
-                and small_z
-                and max(abs(vm.real), abs(vm.imag)) >= 2.0**-900
-            ):
-                vp = 0.0j
-                stp = OK
-            elif (
-                stp == OK
-                and stm == NUMERICAL_FAILURE
-                and small_z
-                and max(abs(vp.real), abs(vp.imag)) >= 2.0**-900
-            ):
-                vm = 0.0j
-                stm = OK
-            if stm != OK:
-                out[row, 0] = _NAN
-                status[row] = stm
-            elif stp != OK:
-                out[row, 0] = _NAN
-                status[row] = stp
-            else:
-                val, ok_val = _combine_deriv1_device(kind, vm, vp, zx, zy)
-                out[row, 0] = val
-                status[row] = OK if ok_val else RANGE_ERROR
-
-    @cuda.jit(fastmath=False)
-    def _combine_deriv1_cuda(kind, z, tmp, out, status) -> None:
-        row = cuda.grid(1)
-        if row < out.shape[0]:
-            if status[row] != OK:
-                for col in range(out.shape[1]):
-                    out[row, col] = _NAN
-                return
-            z_i = z[0] if z.shape[0] == 1 else z[row]
-            zx, zy = z_i.real, z_i.imag
-            for col in range(out.shape[1]):
-                val, ok_val = _combine_deriv1_device(kind, tmp[row, col], tmp[row, col + 2], zx, zy)
-                if not ok_val:
-                    status[row] = RANGE_ERROR
-                    for bad in range(out.shape[1]):
-                        out[row, bad] = _NAN
-                    return
-                out[row, col] = val
-
-    _CUDA_DERIV_CACHE.append((_shift_nu_cuda, _combine_deriv1_pair_cuda, _combine_deriv1_cuda))
-    return _CUDA_DERIV_CACHE[0]
+def _get_cuda_mod() -> Any:
+    return cast("Any", import_module("._cuda", __package__))
 
 
 def _is_scalar(x: Any) -> bool:
@@ -283,13 +172,14 @@ def _eval_array_api(
     )
 
     if is_cuda:
-        cuda, bessel_cuda = _get_cuda()
+        cm = _get_cuda_mod()
+        cuda = cm.cuda
         out_xp = xp.empty((batch_size, width), dtype=xp.complex128, device=device)
         st_xp = xp.empty((batch_size,), dtype=xp.int32, device=device)
         d_nu = cuda.as_cuda_array(_contiguous_cuda_1d(xp, nu_1d, 8))
         d_z = cuda.as_cuda_array(_contiguous_cuda_1d(xp, z_1d, 16))
         blocks = (batch_size + _CUDA_THREADS - 1) // _CUDA_THREADS
-        bessel_cuda[blocks, _CUDA_THREADS](
+        cm.bessel_cuda[blocks, _CUDA_THREADS](
             np.int64(kind), d_nu, d_z, cuda.as_cuda_array(out_xp), cuda.as_cuda_array(st_xp)
         )
         cuda.synchronize()
@@ -329,20 +219,18 @@ def _evaluate(
         if width < 0:
             out_empty = np.empty(0, dtype=np.complex128)
             return (out_empty, OUT_OF_DOMAIN) if return_status else out_empty
-        out = np.empty((1, width), dtype=np.complex128)
+        out = np.empty(width, dtype=np.complex128)
         tile = _TILE if width > 3 else 1
         st = _fill_cpu(
             kind,
             _scalar_nu(nu),
             _scalar_z(z),
             out,
-            0,
             np.empty(tile, np.complex128),
             np.empty(tile, np.float64),
             np.empty(tile, np.float64),
         )
-        seq = out[0]
-        return (seq, int(st)) if return_status else seq
+        return (out, int(st)) if return_status else out
 
     return _eval_array_api(
         kind,
@@ -428,12 +316,28 @@ def _register_family_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> N
         return impl_value
 
     @overload(sequence_fn, prefer_literal=True)
-    def ov_sequence(nu, z, n_end, return_status=False):  # noqa: ARG001, FBT002
-        want_status = _literal_bool(return_status)
-        if want_status is None:
-            return None
+    def ov_sequence(nu, z, n_end, return_status=False):  # noqa: FBT002
         scalar_types = (types.Boolean, types.Float, types.Integer, types.Complex)
         if not isinstance(nu, scalar_types) or not isinstance(z, scalar_types):
+            return None
+        if (
+            isinstance(n_end, types.Array)
+            and n_end.ndim == 1
+            and isinstance(n_end.dtype, types.Complex)
+            and (isinstance(return_status, types.Omitted) or return_status is False)
+        ):
+
+            def impl_into(nu, z, n_end, return_status=False):  # noqa: ARG001, FBT002
+                tile = _TILE if n_end.shape[0] > 3 else 1
+                buf_i = np.empty(tile, np.complex128)
+                buf_sh = np.empty(tile, np.float64)
+                buf_sl = np.empty(tile, np.float64)
+                return _fill_cpu(kind, _njit_nu(nu), _njit_z(z), n_end, buf_i, buf_sh, buf_sl)
+
+            return impl_into
+
+        want_status = _literal_bool(return_status)
+        if want_status is None:
             return None
 
         if want_status:
@@ -444,13 +348,13 @@ def _register_family_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> N
                     return np.empty(0, np.complex128), OUT_OF_DOMAIN
                 if length > _MAX_LENGTH:
                     raise MemoryError("Bessel sequence exceeds native allocation size")
-                out = np.empty((1, int(length)), np.complex128)
+                out = np.empty(int(length), np.complex128)
                 tile = _TILE if length > 3 else 1
                 buf_i = np.empty(tile, np.complex128)
                 buf_sh = np.empty(tile, np.float64)
                 buf_sl = np.empty(tile, np.float64)
-                status = _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, 0, buf_i, buf_sh, buf_sl)
-                return out[0], status
+                status = _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, buf_i, buf_sh, buf_sl)
+                return out, status
 
             return impl_status
 
@@ -460,13 +364,13 @@ def _register_family_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> N
                 return np.empty(0, np.complex128)
             if length > _MAX_LENGTH:
                 raise MemoryError("Bessel sequence exceeds native allocation size")
-            out = np.empty((1, int(length)), np.complex128)
+            out = np.empty(int(length), np.complex128)
             tile = _TILE if length > 3 else 1
             buf_i = np.empty(tile, np.complex128)
             buf_sh = np.empty(tile, np.float64)
             buf_sl = np.empty(tile, np.float64)
-            _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, 0, buf_i, buf_sh, buf_sl)
-            return out[0]
+            _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, buf_i, buf_sh, buf_sl)
+            return out
 
         return impl_value
 
@@ -516,94 +420,58 @@ kv, kv_all = _make_family(K, "K")
 hankel1, hankel1_all = _make_family(H1, "H^(1)", "hankel1")
 hankel2, hankel2_all = _make_family(H2, "H^(2)", "hankel2")
 
-
-@njit(fastmath=False)
-def _combine_deriv1_val(kind, a, b, x, y):
-    ha = 0.5 * a
-    hb = 0.5 * b
-    if kind == I:
-        val = ha + hb
-    elif kind == K:
-        val = -ha - hb
-    else:
-        val = ha - hb
-    if kind < H1 and x > 0.0 and y == 0.0:  # noqa: RUF069 (exact real-axis sign preservation)
-        val = complex(val.real, 0.0)
-    if not (math.isfinite(val.real) and math.isfinite(val.imag)):
-        return _NAN, RANGE_ERROR
-    return val, OK
+_FAMILIES = (
+    (J, jv, jv_all),
+    (Y, yv, yv_all),
+    (I, iv, iv_all),
+    (K, kv, kv_all),
+    (H1, hankel1, hankel1_all),
+    (H2, hankel2, hankel2_all),
+)
 
 
 @njit(fastmath=False)
-def _eval_deriv1_cpu(kind, nu, z):
-    vm, stm = _eval_cpu(kind, nu - 1.0, z)
-    vp, stp = _eval_cpu(kind, nu + 1.0, z)
-    small_z = max(abs(z.real), abs(z.imag)) <= 2.5
-    if (
-        stm == OK
-        and stp == NUMERICAL_FAILURE
-        and small_z
-        and max(abs(vm.real), abs(vm.imag)) >= 2.0**-900
-    ):
-        vp = 0.0j
-        stp = OK
-    elif (
-        stp == OK
-        and stm == NUMERICAL_FAILURE
-        and small_z
-        and max(abs(vp.real), abs(vp.imag)) >= 2.0**-900
-    ):
-        vm = 0.0j
-        stm = OK
-    if stm != OK:
-        return _NAN, stm
-    if stp != OK:
-        return _NAN, stp
-    return _combine_deriv1_val(kind, vm, vp, z.real, z.imag)
-
-
-@njit(fastmath=False)
-def _fill_deriv1_cpu(kind, nu, z, out, row, tmp, buf_i, buf_sh, buf_sl):
-    width = out.shape[1]
+def _fill_deriv1_cpu(kind, nu, z, out, tmp, buf_i, buf_sh, buf_sl):
+    width = out.shape[0]
     if width == 0:
         return OK
-    st = _fill_cpu(kind, nu - 1.0, z, tmp, 0, buf_i, buf_sh, buf_sl)
+    st = _fill_cpu(kind, nu - 1.0, z, tmp, buf_i, buf_sh, buf_sl)
     if st != OK:
         if st == NUMERICAL_FAILURE and max(abs(z.real), abs(z.imag)) <= 2.5:
             for col in range(width):
                 val, st_c = _eval_deriv1_cpu(kind, nu + float(col), z)
                 if st_c != OK:
                     for bad in range(width):
-                        out[row, bad] = _NAN
+                        out[bad] = _NAN
                     return st_c
-                out[row, col] = val
+                out[col] = val
             return OK
         for col in range(width):
-            out[row, col] = _NAN
+            out[col] = _NAN
         return st
     zx, zy = z.real, z.imag
     for col in range(width):
-        val, st_c = _combine_deriv1_val(kind, tmp[0, col], tmp[0, col + 2], zx, zy)
+        val, st_c = _combine_deriv1_cpu(kind, tmp[col], tmp[col + 2], zx, zy)
         if st_c != OK:
             for bad in range(width):
-                out[row, bad] = _NAN
+                out[bad] = _NAN
             return st_c
-        out[row, col] = val
+        out[col] = val
     return OK
 
 
-@njit(fastmath=False, parallel=True)
+@njit(fastmath=False, parallel=True, cache=True)
 def _batch_deriv1_cpu(kind, nu, z, out, status) -> None:
     tmp_w = out.shape[1] + 2
     tile = _TILE if tmp_w > 3 else 1
     for row in prange(out.shape[0]):
-        tmp = np.empty((1, tmp_w), np.complex128)
+        tmp = np.empty(tmp_w, np.complex128)
         buf_i = np.empty(tile, np.complex128)
         buf_sh = np.empty(tile, np.float64)
         buf_sl = np.empty(tile, np.float64)
         nu_i = nu[0] if nu.shape[0] == 1 else nu[row]
         z_i = z[0] if z.shape[0] == 1 else z[row]
-        status[row] = _fill_deriv1_cpu(kind, nu_i, z_i, out, row, tmp, buf_i, buf_sh, buf_sl)
+        status[row] = _fill_deriv1_cpu(kind, nu_i, z_i, out[row], tmp, buf_i, buf_sh, buf_sl)
 
 
 def _validate_deriv(n: Any) -> int:
@@ -679,8 +547,12 @@ def _eval_deriv1_array_api(
     )
 
     if is_cuda:
-        cuda, bessel_cuda = _get_cuda()
-        shift_nu_cuda, combine_deriv1_pair_cuda, combine_deriv1_cuda = _get_cuda_deriv()
+        cm = _get_cuda_mod()
+        cuda = cm.cuda
+        bessel_cuda = cm.bessel_cuda
+        shift_nu_cuda = cm.shift_nu_cuda
+        combine_deriv1_pair_cuda = cm.combine_deriv1_pair_cuda
+        combine_deriv1_cuda = cm.combine_deriv1_cuda
         d_z = cuda.as_cuda_array(_contiguous_cuda_1d(xp, z_1d, 16))
         out_xp = xp.empty((batch_size, width), dtype=xp.complex128, device=device)
         st_xp = xp.empty((batch_size,), dtype=xp.int32, device=device)
@@ -797,21 +669,19 @@ def _evaluate_deriv(
             )
         if width > _MAX_LENGTH - 2:
             raise MemoryError("Bessel derivative sequence exceeds native allocation size")
-        out = np.empty((1, width), dtype=np.complex128)
+        out = np.empty(width, dtype=np.complex128)
         tile = _TILE if width + 2 > 3 else 1
         st = _fill_deriv1_cpu(
             kind,
             _scalar_nu(nu),
             _scalar_z(z),
             out,
-            0,
-            np.empty((1, width + 2), np.complex128),
+            np.empty(width + 2, np.complex128),
             np.empty(tile, np.complex128),
             np.empty(tile, np.float64),
             np.empty(tile, np.float64),
         )
-        seq = out[0]
-        return (seq, int(st)) if return_status else seq
+        return (out, int(st)) if return_status else out
 
     return _eval_deriv1_array_api(
         kind,
@@ -901,36 +771,33 @@ def _register_deriv_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> No
                 if length < 0:
                     return np.empty(0, np.complex128), OUT_OF_DOMAIN
                 if length == 0:
-                    out0 = np.empty((1, 0), np.complex128)
+                    out0 = np.empty(0, np.complex128)
                     st0 = _fill_cpu(
                         kind,
                         _njit_nu(nu),
                         _njit_z(z),
                         out0,
-                        0,
                         np.empty(1, np.complex128),
                         np.empty(1, np.float64),
                         np.empty(1, np.float64),
                     )
-                    return out0[0], st0
+                    return out0, st0
                 if length > _MAX_LENGTH - (2 if n == 1 else 0):
                     raise MemoryError("Bessel derivative sequence exceeds native allocation size")
-                out = np.empty((1, int(length)), np.complex128)
+                out = np.empty(int(length), np.complex128)
                 extra = 2 if n == 1 else 0
                 tile = _TILE if length + extra > 3 else 1
                 buf_i = np.empty(tile, np.complex128)
                 buf_sh = np.empty(tile, np.float64)
                 buf_sl = np.empty(tile, np.float64)
                 if n == 0:
-                    status = _fill_cpu(
-                        kind, _njit_nu(nu), _njit_z(z), out, 0, buf_i, buf_sh, buf_sl
-                    )
-                    return out[0], status
-                tmp = np.empty((1, int(length) + 2), np.complex128)
+                    status = _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, buf_i, buf_sh, buf_sl)
+                    return out, status
+                tmp = np.empty(int(length) + 2, np.complex128)
                 status = _fill_deriv1_cpu(
-                    kind, _njit_nu(nu), _njit_z(z), out, 0, tmp, buf_i, buf_sh, buf_sl
+                    kind, _njit_nu(nu), _njit_z(z), out, tmp, buf_i, buf_sh, buf_sl
                 )
-                return out[0], status
+                return out, status
 
             return impl_status
 
@@ -948,18 +815,18 @@ def _register_deriv_overloads(kind: int, scalar_fn: Any, sequence_fn: Any) -> No
                 return np.empty(0, np.complex128)
             if length > _MAX_LENGTH - (2 if n == 1 else 0):
                 raise MemoryError("Bessel derivative sequence exceeds native allocation size")
-            out = np.empty((1, int(length)), np.complex128)
+            out = np.empty(int(length), np.complex128)
             extra = 2 if n == 1 else 0
             tile = _TILE if length + extra > 3 else 1
             buf_i = np.empty(tile, np.complex128)
             buf_sh = np.empty(tile, np.float64)
             buf_sl = np.empty(tile, np.float64)
             if n == 0:
-                _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, 0, buf_i, buf_sh, buf_sl)
-                return out[0]
-            tmp = np.empty((1, int(length) + 2), np.complex128)
-            _fill_deriv1_cpu(kind, _njit_nu(nu), _njit_z(z), out, 0, tmp, buf_i, buf_sh, buf_sl)
-            return out[0]
+                _fill_cpu(kind, _njit_nu(nu), _njit_z(z), out, buf_i, buf_sh, buf_sl)
+                return out
+            tmp = np.empty(int(length) + 2, np.complex128)
+            _fill_deriv1_cpu(kind, _njit_nu(nu), _njit_z(z), out, tmp, buf_i, buf_sh, buf_sl)
+            return out
 
         return impl_value
 
@@ -1014,3 +881,16 @@ ivp, ivp_all = _make_deriv_family(I, "i", "I")
 kvp, kvp_all = _make_deriv_family(K, "k", "K")
 h1vp, h1vp_all = _make_deriv_family(H1, "h1", "H^(1)")
 h2vp, h2vp_all = _make_deriv_family(H2, "h2", "H^(2)")
+
+_DERIV_FAMILIES = (
+    (J, jvp, jvp_all),
+    (Y, yvp, yvp_all),
+    (I, ivp, ivp_all),
+    (K, kvp, kvp_all),
+    (H1, h1vp, h1vp_all),
+    (H2, h2vp, h2vp_all),
+)
+
+if find_spec("numba_cuda_mlir") is not None:
+    with suppress(Exception):
+        _get_cuda_mod()
